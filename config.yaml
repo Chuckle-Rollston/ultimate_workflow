@@ -1,0 +1,36 @@
+subjects:
+  - name: "Math Ext 1"
+    folder: "ME1"
+    color: "#6366f1"
+  - name: "Math Ext 2"
+    folder: "ME2"
+    color: "#8b5cf6"
+  - name: "Physics"
+    folder: "Physics"
+    color: "#06b6d4"
+  - name: "Economics"
+    folder: "Economic "
+    color: "#10b981"
+  - name: "English"
+    folder: "English"
+    color: "#f59e0b"
+
+ollama:
+  base_url: "http://localhost:11434"
+  extraction_model: "qwen2.5vl:3b"
+  reasoning_model: "deepseek-r1:8b"
+  timeout: 180
+
+notes:
+  latex_folder: "Study Workflow - LaTeX"
+  push_latex_to_notes: true
+
+csv:
+  path: "/Users/charlesrollston/Desktop/Python/Study_tracker/study_log.csv"
+  column_map:
+    english: "English"
+    math_adv: "Math Advanced"
+    math_ext1: "Math Ext 1"
+    math_ext2: "Math Ext 2"
+    physics: "Physics"
+    economics: "Economics"

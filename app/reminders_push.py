@@ -1,0 +1,132 @@
+import subprocess
+import tempfile
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+
+STUDY_LIST = "Study Plan"
+SESSION_START_HOUR = 15
+SESSION_START_MIN = 30
+BREAK_MINS = 5  # gap between back-to-back sessions
+
+
+def _run_script(script: str, timeout: int = 30) -> tuple[bool, str]:
+    with tempfile.NamedTemporaryFile(suffix=".applescript", mode="w", delete=False) as f:
+        f.write(script)
+        path = f.name
+    try:
+        r = subprocess.run(
+            ["osascript", path],
+            capture_output=True, text=True, timeout=timeout
+        )
+        return r.returncode == 0, r.stdout.strip() or r.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def _as_date_literal(dt: datetime) -> str:
+    """Build an AppleScript date literal that's locale-independent."""
+    months = ["January","February","March","April","May","June",
+               "July","August","September","October","November","December"]
+    ampm = "AM" if dt.hour < 12 else "PM"
+    hour12 = dt.hour % 12 or 12
+    return f"{dt.day} {months[dt.month-1]} {dt.year} {hour12}:{dt.minute:02d}:00 {ampm}"
+
+
+def _build_push_script(sessions_by_day: list[list[dict]]) -> str:
+    """
+    sessions_by_day: list of 7 lists (one per day), each list has dicts:
+        {subject, topic, activity, duration_mins, datetime: datetime}
+    """
+    lines = [
+        'tell application "Reminders"',
+        f'    -- Ensure the Study Plan list exists',
+        f'    set planList to missing value',
+        f'    repeat with l in lists',
+        f'        if name of l is "{STUDY_LIST}" then',
+        f'            set planList to l',
+        f'            exit repeat',
+        f'        end if',
+        f'    end repeat',
+        f'    if planList is missing value then',
+        f'        set planList to make new list with properties {{name:"{STUDY_LIST}"}}',
+        f'    end if',
+        f'    -- Clear existing study plan reminders',
+        f'    delete every reminder of planList',
+        f'    -- Add new reminders',
+    ]
+
+    for day_sessions in sessions_by_day:
+        for s in day_sessions:
+            dt: datetime = s["datetime"]
+            title = f"{s['subject']} — {s['topic']} ({s['duration_mins']}min)"
+            title = title.replace('"', "'")
+            body = s.get("activity", "").replace('"', "'")
+            date_lit = _as_date_literal(dt)
+            lines.append(
+                f'    make new reminder at planList with properties '
+                f'{{name:"{title}", due date:date "{date_lit}", body:"{body}"}}'
+            )
+
+    lines.append("end tell")
+    return "\n".join(lines)
+
+
+def _schedule_sessions(plan: dict) -> list[list[dict]]:
+    """
+    Map plan days to real dates starting tomorrow.
+    Pack sessions back-to-back from SESSION_START_HOUR:SESSION_START_MIN.
+    """
+    tomorrow = date.today() + timedelta(days=1)
+    days = plan.get("days", [])
+    result = []
+
+    for i, day in enumerate(days):
+        real_date = tomorrow + timedelta(days=i)
+        sessions = day.get("sessions") or []
+        current_hour = SESSION_START_HOUR
+        current_min = SESSION_START_MIN
+        day_sessions = []
+
+        for s in sessions:
+            dur = int(s.get("duration_mins", 60))
+            dt = datetime(real_date.year, real_date.month, real_date.day,
+                          current_hour, current_min)
+            day_sessions.append({
+                "subject": s.get("subject", "Study"),
+                "topic": s.get("topic", ""),
+                "activity": s.get("activity", ""),
+                "duration_mins": dur,
+                "datetime": dt,
+            })
+            # Advance clock
+            total_mins = current_hour * 60 + current_min + dur + BREAK_MINS
+            current_hour = total_mins // 60
+            current_min = total_mins % 60
+
+        result.append(day_sessions)
+
+    return result
+
+
+def push_plan_to_reminders(plan: dict) -> dict:
+    """
+    Takes the plan dict (from generate_study_plan), creates/replaces all
+    Study Plan reminders. Returns {ok, message, count}.
+    """
+    sessions_by_day = _schedule_sessions(plan)
+    total = sum(len(d) for d in sessions_by_day)
+
+    if total == 0:
+        return {"ok": False, "message": "Plan has no sessions to push", "count": 0}
+
+    script = _build_push_script(sessions_by_day)
+    ok, msg = _run_script(script, timeout=30)
+
+    return {
+        "ok": ok,
+        "message": "Pushed to Reminders" if ok else f"Reminders error: {msg}",
+        "count": total if ok else 0,
+    }

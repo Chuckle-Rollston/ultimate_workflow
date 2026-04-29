@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Study Workflow</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body class="bg-gray-950 text-gray-100 min-h-screen flex">
+
+  <!-- Sidebar -->
+  <aside id="sidebar" class="w-56 bg-gray-900 border-r border-gray-800 flex flex-col shrink-0">
+    <div class="p-4 border-b border-gray-800">
+      <h1 class="text-lg font-bold text-white">Study Workflow</h1>
+      <p id="ollama-badge" class="text-xs mt-1 text-gray-500">checking ollama...</p>
+    </div>
+
+    <nav class="flex-1 p-2 space-y-1">
+      <button onclick="showView('dashboard')" class="nav-btn active" data-view="dashboard">Dashboard</button>
+      <button onclick="showView('notes')" class="nav-btn" data-view="notes">Notes & Papers</button>
+      <button onclick="showView('analysis')" class="nav-btn" data-view="analysis">Weakness Analysis</button>
+      <button onclick="showView('plan')" class="nav-btn" data-view="plan">Study Plan</button>
+      <button onclick="showView('assessments')" class="nav-btn" data-view="assessments">Assessments</button>
+      <button onclick="showView('goals')" class="nav-btn" data-view="goals">Goals</button>
+      <button onclick="showView('timer')" class="nav-btn" data-view="timer">Timer</button>
+    </nav>
+
+    <div class="p-3 border-t border-gray-800 space-y-2">
+      <button onclick="syncNotes()" id="sync-btn"
+        class="w-full bg-indigo-600 hover:bg-indigo-500 text-white text-sm py-2 px-3 rounded-lg font-medium transition">
+        Sync Notes
+      </button>
+      <p id="sync-status" class="text-xs text-gray-500 text-center"></p>
+    </div>
+    <div id="sync-results-panel" class="hidden px-3 pb-3 overflow-auto max-h-96"></div>
+  </aside>
+
+  <!-- Main -->
+  <main class="flex-1 overflow-auto">
+
+    <!-- Dashboard -->
+    <div id="view-dashboard" class="view p-6">
+      <h2 class="text-2xl font-bold mb-6">Dashboard</h2>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        <div class="card">
+          <h3 class="section-title">Today's Study Priority</h3>
+          <div id="dash-plan" class="text-sm text-gray-400">Generate a plan to see priorities.</div>
+        </div>
+        <div class="card">
+          <h3 class="section-title">Upcoming Assessments</h3>
+          <div id="dash-assessments" class="space-y-2"></div>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <!-- subject cards injected by JS -->
+        <div id="subject-cards" class="contents"></div>
+      </div>
+    </div>
+
+    <!-- Notes & Papers -->
+    <div id="view-notes" class="view hidden p-6">
+      <h2 class="text-2xl font-bold mb-4">Notes & Papers</h2>
+      <div class="flex gap-4 mb-4 flex-wrap">
+        <select id="notes-subject-filter" onchange="loadNotes()" class="select-input">
+          <option value="">All Subjects</option>
+        </select>
+        <select id="notes-type-filter" onchange="filterNotes()" class="select-input">
+          <option value="">All Types</option>
+          <option value="class_note">Class Notes</option>
+          <option value="practice_paper">Practice Papers</option>
+        </select>
+      </div>
+      <div id="notes-list" class="space-y-2"></div>
+    </div>
+
+    <!-- Analysis -->
+    <div id="view-analysis" class="view hidden p-6">
+      <h2 class="text-2xl font-bold mb-4">Weakness Analysis</h2>
+      <div class="flex gap-3 mb-6 flex-wrap">
+        <select id="analysis-subject" onchange="loadAnalysis()" class="select-input">
+          <option value="">All Subjects</option>
+        </select>
+        <button onclick="loadAnalysis()" class="btn-primary">Refresh</button>
+      </div>
+      <div id="analysis-content"></div>
+    </div>
+
+    <!-- Study Plan -->
+    <div id="view-plan" class="view hidden p-6">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold">Study Plan</h2>
+        <button onclick="generatePlan()" id="gen-plan-btn" class="btn-primary">Generate New Plan</button>
+      </div>
+      <div id="plan-content" class="text-gray-400">Loading...</div>
+    </div>
+
+    <!-- Assessments -->
+    <div id="view-assessments" class="view hidden p-6">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold">Assessments</h2>
+        <div class="flex gap-2">
+          <button onclick="syncHomework()" id="hw-sync-btn" class="btn-secondary">Sync HW from Reminders</button>
+          <button onclick="showAssessmentForm()" class="btn-primary">+ Add</button>
+        </div>
+      </div>
+      <!-- Homework panel -->
+      <div id="homework-panel" class="hidden card mb-6">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="section-title mb-0">Homework from Reminders</h3>
+          <span id="hw-count" class="text-xs text-gray-500"></span>
+        </div>
+        <div id="homework-list" class="space-y-2"></div>
+      </div>
+      <div id="assessment-form" class="card mb-6 hidden">
+        <h3 class="section-title mb-4">New Assessment</h3>
+        <div class="grid grid-cols-2 gap-4">
+          <div>
+            <label class="label">Subject</label>
+            <select id="af-subject" class="select-input w-full"></select>
+          </div>
+          <div>
+            <label class="label">Title</label>
+            <input id="af-title" type="text" class="text-input w-full" placeholder="e.g. Trial Exam" />
+          </div>
+          <div>
+            <label class="label">Type</label>
+            <select id="af-type" class="select-input w-full">
+              <option value="exam">Exam</option>
+              <option value="assignment">Assignment</option>
+              <option value="task">Assessment Task</option>
+              <option value="quiz">Quiz</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">Date</label>
+            <input id="af-date" type="date" class="text-input w-full" />
+          </div>
+          <div>
+            <label class="label">Weight (%)</label>
+            <input id="af-weight" type="number" class="text-input w-full" placeholder="30" min="0" max="100" />
+          </div>
+          <div>
+            <label class="label">Notes</label>
+            <input id="af-notes" type="text" class="text-input w-full" placeholder="Optional notes" />
+          </div>
+        </div>
+        <div class="flex gap-3 mt-4">
+          <button onclick="saveAssessment()" class="btn-primary">Save</button>
+          <button onclick="hideAssessmentForm()" class="btn-secondary">Cancel</button>
+        </div>
+      </div>
+      <div id="assessments-list" class="space-y-3"></div>
+    </div>
+
+    <!-- Goals -->
+    <div id="view-goals" class="view hidden p-6">
+      <h2 class="text-2xl font-bold mb-6">Study Goals</h2>
+      <div id="goals-list" class="space-y-4"></div>
+    </div>
+
+    <!-- Timer -->
+    <div id="view-timer" class="view hidden p-6">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold">Study Timer</h2>
+        <button onclick="importCsv()" id="import-csv-btn" class="btn-secondary text-xs">Import CSV History</button>
+      </div>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+        <!-- Live timer -->
+        <div class="card">
+          <h3 class="section-title">Live Timer</h3>
+          <div id="timer-display" class="text-6xl font-mono font-bold text-center py-6 text-white">00:00:00</div>
+          <div id="timer-active-label" class="text-center text-sm text-gray-500 mb-4"></div>
+          <div id="timer-controls-idle" class="space-y-3">
+            <div>
+              <label class="label">Subject</label>
+              <select id="timer-subject" class="select-input w-full"></select>
+            </div>
+            <div>
+              <label class="label">Topic <span class="text-gray-600">(optional)</span></label>
+              <input id="timer-topic" type="text" class="text-input w-full" placeholder="e.g. Projectile Motion" />
+            </div>
+            <button onclick="startTimer()" class="btn-primary w-full py-3 text-base">Start Timer</button>
+          </div>
+          <div id="timer-controls-running" class="hidden space-y-3">
+            <button onclick="stopTimer()" class="w-full bg-red-600 hover:bg-red-500 text-white py-3 px-4 rounded-lg font-medium transition text-base">Stop &amp; Save</button>
+            <button onclick="cancelTimer()" class="btn-secondary w-full">Discard</button>
+          </div>
+        </div>
+
+        <!-- Log past session -->
+        <div class="card">
+          <h3 class="section-title">Log Past Session</h3>
+          <div class="space-y-3">
+            <div>
+              <label class="label">Subject</label>
+              <select id="log-subject" class="select-input w-full"></select>
+            </div>
+            <div>
+              <label class="label">Topic <span class="text-gray-600">(optional)</span></label>
+              <input id="log-topic" type="text" class="text-input w-full" placeholder="e.g. Complex Numbers" />
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="label">Duration (mins)</label>
+                <input id="log-duration" type="number" min="1" class="text-input w-full" placeholder="60" />
+              </div>
+              <div>
+                <label class="label">Date &amp; Time</label>
+                <input id="log-datetime" type="datetime-local" class="text-input w-full" />
+              </div>
+            </div>
+            <div>
+              <label class="label">Notes <span class="text-gray-600">(optional)</span></label>
+              <input id="log-notes" type="text" class="text-input w-full" placeholder="What did you cover?" />
+            </div>
+            <button onclick="logSession()" class="btn-primary w-full">Log Session</button>
+          </div>
+        </div>
+
+        <!-- Stats -->
+        <div class="card lg:col-span-2">
+          <h3 class="section-title">Time by Subject</h3>
+          <div id="timer-stats" class="grid grid-cols-2 md:grid-cols-5 gap-4"></div>
+        </div>
+
+        <!-- History -->
+        <div class="card lg:col-span-2">
+          <div class="flex items-center justify-between mb-4">
+            <h3 class="section-title mb-0">Session History</h3>
+            <select id="history-subject-filter" onchange="loadSessionHistory()" class="select-input text-xs">
+              <option value="">All Subjects</option>
+            </select>
+          </div>
+          <div id="session-history" class="space-y-2"></div>
+        </div>
+
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Note Detail Modal -->
+  <div id="note-modal" class="fixed inset-0 bg-black/70 hidden z-50 flex items-center justify-center p-4">
+    <div class="bg-gray-900 rounded-xl w-full max-w-3xl max-h-[90vh] flex flex-col">
+      <div class="flex items-center justify-between p-4 border-b border-gray-800">
+        <h3 id="modal-title" class="font-bold text-lg"></h3>
+        <div class="flex gap-2">
+          <button id="modal-classify-btn" onclick="classifyNote()" class="btn-secondary text-xs">Classify</button>
+          <button id="modal-latex-btn" onclick="convertLatex()" class="btn-secondary text-xs">→ LaTeX</button>
+          <button id="modal-mark-btn" onclick="markPaper()" class="btn-primary text-xs hidden">Mark Paper</button>
+          <button onclick="closeModal()" class="text-gray-400 hover:text-white ml-2">✕</button>
+        </div>
+      </div>
+      <div class="flex border-b border-gray-800">
+        <button onclick="switchTab('preview')" id="tab-preview" class="tab-btn active">Preview</button>
+        <button onclick="switchTab('plain')" id="tab-plain" class="tab-btn">Plain Text</button>
+        <button onclick="switchTab('latex')" id="tab-latex" class="tab-btn">LaTeX</button>
+        <button onclick="switchTab('marking')" id="tab-marking" class="tab-btn">Marking</button>
+      </div>
+      <div class="flex-1 overflow-auto p-4">
+        <div id="tab-content-preview" class="hidden" style="height:100%;min-height:500px">
+          <iframe id="note-preview-frame" style="width:100%;height:600px;border:none;border-radius:8px;background:#fff"></iframe>
+        </div>
+        <div id="tab-content-plain" class="text-sm text-gray-300 whitespace-pre-wrap font-mono hidden"></div>
+        <div id="tab-content-latex" class="text-sm text-gray-300 whitespace-pre-wrap font-mono hidden"></div>
+        <div id="tab-content-marking" class="hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
