@@ -1,19 +1,24 @@
 import re
 import io
+import json
 import base64
 import httpx
 import yaml
 from pathlib import Path
 from PIL import Image
+from typing import Callable, Optional
 
-_cfg = yaml.safe_load(Path("config.yaml").read_text())["ollama"]
+_cfg = yaml.safe_load(Path("config.yaml").read_text())["lmstudio"]
 BASE_URL = _cfg["base_url"]
-EXTRACT_MODEL = _cfg["extraction_model"]
-REASON_MODEL = _cfg["reasoning_model"]
-TIMEOUT = _cfg.get("timeout", 180)
+MODEL = _cfg["model"]
+VISION_MODEL = _cfg.get("vision_model", "")
+TIMEOUT = _cfg.get("timeout", 300)
+VISION_TIMEOUT = _cfg.get("vision_timeout", 600)
 
-TILE_SIZE = 512   # pixels per tile side
-TILE_OVERLAP = 32 # pixel overlap so symbols on borders aren't split
+# Kept for call sites that reference these names
+EXTRACT_MODEL = MODEL
+CLASSIFY_MODEL = MODEL
+REASON_MODEL = MODEL
 
 _B64_RE = re.compile(r'src="data:image/(?:png|jpeg|jpg|gif|webp);base64,([^"]+)"')
 
@@ -26,64 +31,147 @@ def extract_images_from_html(html: str) -> list[str]:
     return _B64_RE.findall(html)
 
 
-def tile_image(b64: str) -> list[str]:
-    """
-    Decode a base64 image, slice it into TILE_SIZE×TILE_SIZE squares with
-    a small overlap, and return each tile as a raw base64 string.
-    """
+def shrink_image(b64: str, max_side: int = 768) -> str:
+    """Resize to max_side and encode as JPEG q=85 to minimise vision payload."""
+    try:
+        img_bytes = base64.b64decode(b64)
+        img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+        w, h = img.size
+        if max(w, h) > max_side:
+            if w >= h:
+                new_w, new_h = max_side, max(1, int(h * max_side / w))
+            else:
+                new_h, new_w = max_side, max(1, int(w * max_side / h))
+            img = img.resize((new_w, new_h), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        return base64.b64encode(buf.getvalue()).decode("utf-8")
+    except Exception:
+        return b64
+
+
+def tile_image(b64: str, tile_size: int = 512, overlap: int = 32) -> list[str]:
     img_bytes = base64.b64decode(b64)
     img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
     w, h = img.size
-
-    # If the image is already small enough, return as-is
-    if w <= TILE_SIZE and h <= TILE_SIZE:
+    if w <= tile_size and h <= tile_size:
         return [b64]
-
     tiles = []
-    step = TILE_SIZE - TILE_OVERLAP
+    step = tile_size - overlap
     y = 0
     while y < h:
         x = 0
         while x < w:
-            box = (x, y, min(x + TILE_SIZE, w), min(y + TILE_SIZE, h))
+            box = (x, y, min(x + tile_size, w), min(y + tile_size, h))
             tile = img.crop(box)
             buf = io.BytesIO()
             tile.save(buf, format="PNG")
             tiles.append(base64.b64encode(buf.getvalue()).decode("utf-8"))
             x += step
         y += step
-
     return tiles
 
 
-async def _generate(model: str, prompt: str) -> str:
-    async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        r = await client.post(
-            f"{BASE_URL}/api/generate",
-            json={"model": model, "prompt": prompt, "stream": False},
-        )
-        r.raise_for_status()
-        raw = r.json().get("response", "")
-        return _strip_think(raw)
+# ── LM Studio OpenAI-compatible API ───────────────────────────────────────────
+
+_SYSTEM = {
+    "role": "system",
+    "content": (
+        "You are a helpful assistant. Each request is completely independent — "
+        "ignore any previous conversation history and focus only on the current message."
+    ),
+}
 
 
-async def _generate_with_images(model: str, prompt: str, images: list[str]) -> str:
-    """Send prompt + images to a vision model."""
+def _chat_payload(model: str, prompt: str, images: Optional[list[str]] = None,
+                  stream: bool = False) -> dict:
+    """Build a /v1/chat/completions request body with a fresh context each call."""
+    if images and VISION_MODEL:
+        content = [{"type": "text", "text": prompt}]
+        for b64 in images:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{b64}"}
+            })
+        messages = [_SYSTEM, {"role": "user", "content": content}]
+    else:
+        messages = [_SYSTEM, {"role": "user", "content": prompt}]
+    return {"model": model, "messages": messages, "stream": stream}
+
+
+async def _generate_stream(
+    model: str,
+    prompt: str,
+    images: Optional[list[str]] = None,
+    on_chunk: Optional[Callable[[str], None]] = None,
+) -> str:
+    """Stream /v1/chat/completions, returning full response with <think> stripped."""
+    payload = _chat_payload(model, prompt, images, stream=True)
+    full = ""
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
-        r = await client.post(
-            f"{BASE_URL}/api/generate",
-            json={"model": model, "prompt": prompt, "images": images, "stream": False},
+        async with client.stream(
+            "POST", f"{BASE_URL}/v1/chat/completions", json=payload
+        ) as r:
+            r.raise_for_status()
+            async for line in r.aiter_lines():
+                line = line.strip()
+                if not line or line == "data: [DONE]":
+                    continue
+                if line.startswith("data: "):
+                    line = line[6:]
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                token = (
+                    chunk.get("choices", [{}])[0]
+                    .get("delta", {})
+                    .get("content", "")
+                ) or ""
+                if token:
+                    full += token
+                    if on_chunk:
+                        try:
+                            on_chunk(full)
+                        except Exception:
+                            pass
+    return _strip_think(full)
+
+
+async def _generate(model: str, prompt: str, on_chunk=None) -> str:
+    return await _generate_stream(model, prompt, on_chunk=on_chunk)
+
+
+async def _generate_with_images(
+    model: str, prompt: str, images: list[str], on_chunk=None
+) -> str:
+    """Vision call — only works if vision_model is configured in config.yaml."""
+    if not VISION_MODEL:
+        raise RuntimeError(
+            "No vision_model set in config.yaml lmstudio section. "
+            "Load a vision-capable model in LM Studio and set vision_model."
         )
+    payload = _chat_payload(VISION_MODEL, prompt, images, stream=False)
+    async with httpx.AsyncClient(timeout=VISION_TIMEOUT) as client:
+        r = await client.post(f"{BASE_URL}/v1/chat/completions", json=payload)
         r.raise_for_status()
-        raw = r.json().get("response", "")
-        return _strip_think(raw)
+        raw = (
+            r.json().get("choices", [{}])[0]
+            .get("message", {})
+            .get("content", "")
+        )
+    result = _strip_think(raw)
+    if on_chunk and result:
+        on_chunk(result)
+    return result
 
 
 async def check_ollama() -> dict:
+    """Check LM Studio status via /v1/models."""
     try:
         async with httpx.AsyncClient(timeout=5) as client:
-            r = await client.get(f"{BASE_URL}/api/tags")
-            models = [m["name"] for m in r.json().get("models", [])]
+            r = await client.get(f"{BASE_URL}/v1/models")
+            models = [m["id"] for m in r.json().get("data", [])]
             return {"online": True, "models": models}
     except Exception:
         return {"online": False, "models": []}
@@ -99,7 +187,7 @@ HTML Content:
 Extract ALL the text content cleanly. Preserve structure (headings, lists, equations).
 Remove only HTML tags. Keep all mathematical notation, formulas, and content intact.
 Return only the extracted plain text, nothing else."""
-    return await _generate(EXTRACT_MODEL, prompt)
+    return await _generate(MODEL, prompt)
 
 
 async def convert_to_latex(plain_text: str, title: str, subject: str) -> str:
@@ -116,44 +204,10 @@ Rules:
 - Use \\begin{{itemize}} for lists
 - Keep all content - do not summarise or omit anything
 - Return only the LaTeX body content, no preamble"""
-    return await _generate(EXTRACT_MODEL, prompt)
+    return await _generate(MODEL, prompt)
 
 
-async def _ocr_tiles(images: list[str], prompt_prefix: str) -> list[str]:
-    """
-    For each full image, tile it into TILE_SIZE squares, send each tile to
-    the extraction model one at a time, collect all responses.
-    """
-    results = []
-    for page_idx, img_b64 in enumerate(images):
-        try:
-            tiles = tile_image(img_b64)
-        except Exception:
-            tiles = [img_b64]
-
-        for tile_idx, tile_b64 in enumerate(tiles):
-            prompt = (
-                f"{prompt_prefix}\n"
-                f"(Page {page_idx + 1}, tile {tile_idx + 1} of {len(tiles)})"
-            )
-            try:
-                result = await _generate_with_images(EXTRACT_MODEL, prompt, [tile_b64])
-                if result.strip():
-                    results.append(result.strip())
-            except Exception:
-                continue
-
-    return results
-
-
-async def summarize_note(plain_text: str, title: str, raw_html: str = "") -> str:
-    _summary_prompt = (
-        "You are reading a tile of a handwritten HSC student note. "
-        "Extract all visible text and mathematical notation exactly as written. "
-        "Pay close attention to integral signs (∫), fractions, superscripts, subscripts, "
-        "Greek letters, and any other mathematical symbols. "
-        "Output the raw content of this tile only — no commentary."
-    )
+async def summarize_note(plain_text: str, title: str, raw_html: str = "", on_chunk=None) -> str:
     _final_prompt = (
         "Summarise the following HSC student note content in exactly 8–12 bullet points.\n"
         "Each bullet covers one key concept, formula, or fact. "
@@ -162,23 +216,45 @@ async def summarize_note(plain_text: str, title: str, raw_html: str = "") -> str
 
     if len(plain_text.strip()) > 100:
         prompt = f"{_final_prompt}\n\nTitle: {title}\nContent:\n{plain_text[:6000]}"
-        return await _generate(REASON_MODEL, prompt)
+        return await _generate(MODEL, prompt, on_chunk=on_chunk)
 
     images = extract_images_from_html(raw_html) if raw_html else []
     if not images:
         return f"• {title} (no content could be extracted)"
 
-    # OCR all tiles, then summarise the combined text
-    tile_texts = await _ocr_tiles(images[:3], _summary_prompt)
-    if not tile_texts:
-        return f"• {title} (images could not be processed)"
+    if not VISION_MODEL:
+        return f"• {title} (image-only note — load a vision model in LM Studio to summarise)"
 
-    combined = "\n".join(tile_texts)
-    prompt = f"{_final_prompt}\n\nTitle: {title}\nExtracted content:\n{combined[:6000]}"
-    return await _generate(REASON_MODEL, prompt)
+    _vision_prompt = (
+        "You are reading a page of a handwritten HSC student note.\n"
+        "Read all handwritten content carefully, including maths notation "
+        "(integrals ∫, fractions, Greek letters, superscripts).\n"
+        "Summarise this page in 4–6 short bullets. Start each with '• '. Plain text only."
+    )
+
+    page_summaries = []
+    errors = []
+    for idx, img in enumerate(images[:3]):
+        page_prompt = f"{_vision_prompt}\n\n(Page {idx + 1} of {min(len(images), 3)})"
+        small = shrink_image(img)
+        def _wrap(text, i=idx):
+            if on_chunk:
+                on_chunk(f"[Page {i + 1}]\n{text}")
+        try:
+            result = await _generate_with_images(MODEL, page_prompt, [small], on_chunk=_wrap)
+            if result.strip():
+                page_summaries.append(result.strip())
+            else:
+                errors.append(f"page {idx + 1}: empty response")
+        except Exception as e:
+            errors.append(f"page {idx + 1}: {type(e).__name__}: {str(e)[:100]}")
+
+    if not page_summaries:
+        return f"• {title} (vision failed — {'; '.join(errors)})"
+    return "\n".join(page_summaries)
 
 
-async def classify_note(plain_text: str, title: str, raw_html: str = "") -> str:
+async def classify_note(plain_text: str, title: str, raw_html: str = "", on_chunk=None) -> str:
     classify_prompt = (
         "Classify this HSC student note.\n"
         "A 'practice_paper' has exam-style questions with answers, worked solutions, or blank questions.\n"
@@ -186,34 +262,38 @@ async def classify_note(plain_text: str, title: str, raw_html: str = "") -> str:
         "Respond with EXACTLY one word: practice_paper or class_note"
     )
 
-    # If we have enough plain text, use the fast text-only path
     if len(plain_text.strip()) > 100:
         prompt = f"{classify_prompt}\n\nTitle: {title}\nContent:\n{plain_text[:2000]}"
-        result = await _generate(REASON_MODEL, prompt)
+        result = await _generate(MODEL, prompt, on_chunk=on_chunk)
         return "practice_paper" if "practice_paper" in result.lower() else "class_note"
 
-    # Note is image-only — extract images from HTML and use vision model
     images = extract_images_from_html(raw_html) if raw_html else []
-    if not images:
-        # Nothing to go on except the title
-        prompt = f"{classify_prompt}\n\nTitle only (no content available): {title}"
-        result = await _generate(REASON_MODEL, prompt)
+
+    if not images or not VISION_MODEL:
+        # Text-only fallback using just the title
+        prompt = f"{classify_prompt}\n\nTitle only (image-only note): {title}"
+        result = await _generate(MODEL, prompt, on_chunk=on_chunk)
         return "practice_paper" if "practice_paper" in result.lower() else "class_note"
 
-    # OCR all tiles, then classify the combined extracted text
-    _ocr_prompt = (
-        "You are reading a tile of a handwritten HSC student note. "
-        "Extract all visible text exactly as written. "
-        "Note whether you see exam-style questions, worked solutions, or answer spaces."
+    vision_prompt = (
+        f"You are looking at a page from an HSC student note titled '{title}'.\n"
+        f"{classify_prompt}"
     )
-    tile_texts = await _ocr_tiles(images[:4], _ocr_prompt)
-    if not tile_texts:
-        return "class_note"
+    votes = []
+    for idx, img in enumerate(images[:3]):
+        small = shrink_image(img)
+        def _wrap(text, i=idx):
+            if on_chunk:
+                on_chunk(f"[Page {i + 1}]\n{text}")
+        try:
+            result = await _generate_with_images(MODEL, vision_prompt, [small], on_chunk=_wrap)
+            votes.append("practice_paper" if "practice_paper" in result.lower() else "class_note")
+        except Exception:
+            continue
 
-    combined = "\n".join(tile_texts)
-    prompt = f"{classify_prompt}\n\nTitle: {title}\nExtracted content:\n{combined[:4000]}"
-    result = await _generate(REASON_MODEL, prompt)
-    return "practice_paper" if "practice_paper" in result.lower() else "class_note"
+    if not votes:
+        return "class_note"
+    return "practice_paper" if votes.count("practice_paper") > votes.count("class_note") else "class_note"
 
 
 async def mark_paper(plain_text: str, subject: str, title: str) -> dict:
@@ -249,10 +329,9 @@ Return ONLY valid JSON in this exact format:
   "topics_covered": ["topic1", "topic2"],
   "overall_summary": "brief summary of performance"
 }}"""
-    raw = await _generate(REASON_MODEL, prompt)
+    raw = await _generate(MODEL, prompt)
     json_match = re.search(r"\{.*\}", raw, re.DOTALL)
     if json_match:
-        import json
         try:
             return json.loads(json_match.group())
         except Exception:
@@ -282,10 +361,9 @@ Return ONLY valid JSON:
   "priority_focus": ["topic1", "topic2", "topic3"],
   "insight": "one sentence insight about overall performance"
 }}"""
-    raw = await _generate(REASON_MODEL, prompt)
+    raw = await _generate(MODEL, prompt)
     json_match = re.search(r"\{.*\}", raw, re.DOTALL)
     if json_match:
-        import json
         try:
             return json.loads(json_match.group())
         except Exception:
@@ -293,43 +371,78 @@ Return ONLY valid JSON:
     return {"error": raw[:300]}
 
 
-async def generate_study_plan(context: str) -> dict:
-    prompt = f"""You are an HSC study coach. Generate a prioritised weekly study plan.
+async def generate_study_plan(
+    skeleton_days: list[dict],
+    subject_notes: list[str],
+    hw_notes: list[str],
+) -> dict:
+    """
+    Python builds the schedule (subjects + minutes). This function only asks the
+    AI to fill in topic and activity text for each pre-built slot.
+    """
+    # Serialise the skeleton so the AI can see what slots to fill
+    slots_text = []
+    for day in skeleton_days:
+        for s in day["sessions"]:
+            slots_text.append(f'  {day["day"]} | {s["subject"]} | {s["duration_mins"]}min')
+    slots_str = "\n".join(slots_text)
 
-Context:
-{context}
+    subject_str = "\n".join(f"  - {n}" for n in subject_notes)
+    hw_str = "\n".join(f"  - {n}" for n in hw_notes) if hw_notes else "  None"
 
-Create a 7-day study plan that:
-- Prioritises subjects with upcoming assessments
-- Addresses weak topics first within each subject
-- Balances all subjects across the week
-- Includes specific topics/activities for each session (30-90 min sessions)
+    prompt = f"""You are an HSC study coach. Fill in the topic and activity for each study slot below.
 
-Return ONLY valid JSON:
-{{
-  "week_summary": "one sentence overview",
-  "days": [
-    {{
-      "day": "Monday",
-      "sessions": [
-        {{
-          "subject": "Physics",
-          "topic": "Kinematics",
-          "duration_mins": 60,
-          "activity": "Practice projectile motion problems",
-          "reason": "Exam in 5 days, 45% score on last paper"
-        }}
-      ]
-    }}
-  ],
-  "urgent_flags": ["any urgent warnings"]
-}}"""
-    raw = await _generate(REASON_MODEL, prompt)
-    json_match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if json_match:
-        import json
-        try:
-            return json.loads(json_match.group())
-        except Exception:
-            pass
-    return {"error": raw[:300]}
+Subject context (assessment, gaps, topics, weak areas):
+{subject_str}
+
+Outstanding homework:
+{hw_str}
+
+Slots to fill (Day | Subject | Duration):
+{slots_str}
+
+For EACH slot return a JSON object with exactly these fields:
+  "day", "subject", "topic", "activity", "reason"
+
+Return a JSON array of these objects — one per slot. No other text.
+Example:
+[
+  {{"day":"Monday","subject":"Physics","topic":"Projectile Motion","activity":"Work through 5 past HSC projectile questions","reason":"Exam in 3 days, weakest topic"}},
+  ...
+]"""
+
+    raw = await _generate(MODEL, prompt)
+    arr_match = re.search(r"\[.*\]", raw, re.DOTALL)
+    if not arr_match:
+        # Fallback: return skeleton with empty activities
+        return {"week_summary": "Study plan", "days": skeleton_days, "urgent_flags": []}
+
+    try:
+        filled = json.loads(arr_match.group())
+    except Exception:
+        return {"week_summary": "Study plan", "days": skeleton_days, "urgent_flags": []}
+
+    # Merge AI-filled topic/activity back into the skeleton
+    fill_map: dict[tuple, dict] = {}
+    for item in filled:
+        key = (item.get("day", ""), item.get("subject", ""))
+        fill_map[key] = item
+
+    for day in skeleton_days:
+        for s in day["sessions"]:
+            key = (day["day"], s["subject"])
+            if key in fill_map:
+                s["topic"] = fill_map[key].get("topic", "")
+                s["activity"] = fill_map[key].get("activity", "")
+                s["reason"] = fill_map[key].get("reason", "")
+
+    # Build week summary from subject notes
+    summary = "Prioritised plan: " + "; ".join(
+        n.split(":")[0] for n in subject_notes[:3]
+    )
+
+    return {
+        "week_summary": summary,
+        "days": skeleton_days,
+        "urgent_flags": [],
+    }

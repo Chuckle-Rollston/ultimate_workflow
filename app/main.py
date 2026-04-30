@@ -29,7 +29,7 @@ LATEX_FOLDER = _cfg["notes"]["latex_folder"]
 PUSH_LATEX = _cfg["notes"].get("push_latex_to_notes", True)
 
 _sync_status = {"running": False, "progress": "", "last_run": None, "errors": [], "folders": {}, "added": 0, "updated": 0}
-_ai_status = {"running": False, "progress": "", "done": 0, "total": 0, "errors": []}
+_ai_status = {"running": False, "progress": "", "done": 0, "total": 0, "errors": [], "current_output": ""}
 
 
 @app.on_event("startup")
@@ -156,15 +156,20 @@ async def _do_classify_all():
     _ai_status["total"] = len(rows)
     _ai_status["progress"] = f"0 / {len(rows)} notes classified"
 
+    def _set_output(text: str):
+        _ai_status["current_output"] = text[-2000:]
+
     for row in rows:
         note = dict(row)
         try:
             plain = note.get("plain_text") or ""
             raw_html = note.get("raw_html", "")
             _ai_status["progress"] = f"{_ai_status['done']} / {_ai_status['total']} — classifying: {note['title'][:40]}"
-            note_type = await classify_note(plain, note["title"], raw_html)
+            _ai_status["current_output"] = ""
+            note_type = await classify_note(plain, note["title"], raw_html, on_chunk=_set_output)
             _ai_status["progress"] = f"{_ai_status['done']} / {_ai_status['total']} — summarising: {note['title'][:40]}"
-            summary = await summarize_note(plain, note["title"], raw_html)
+            _ai_status["current_output"] = ""
+            summary = await summarize_note(plain, note["title"], raw_html, on_chunk=_set_output)
             async with aiosqlite.connect(get_db_path()) as db:
                 await db.execute(
                     "UPDATE notes SET note_type = ?, summary = ?, ai_processed = 1 WHERE id = ?",
@@ -431,6 +436,7 @@ class Goal(BaseModel):
     target_band: int = 5
     target_mark: float = 85
     priority: int = 5
+    topics: str = ""
 
 
 @app.get("/api/goals")
@@ -445,13 +451,14 @@ async def list_goals():
 async def upsert_goal(g: Goal):
     async with aiosqlite.connect(get_db_path()) as db:
         await db.execute(
-            """INSERT INTO goals (subject, target_band, target_mark, priority)
-               VALUES (?,?,?,?)
+            """INSERT INTO goals (subject, target_band, target_mark, priority, topics)
+               VALUES (?,?,?,?,?)
                ON CONFLICT(subject) DO UPDATE SET
                target_band=excluded.target_band,
                target_mark=excluded.target_mark,
-               priority=excluded.priority""",
-            (g.subject, g.target_band, g.target_mark, g.priority)
+               priority=excluded.priority,
+               topics=excluded.topics""",
+            (g.subject, g.target_band, g.target_mark, g.priority, g.topics)
         )
         await db.commit()
     return {"ok": True}

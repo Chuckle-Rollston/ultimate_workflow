@@ -15,11 +15,12 @@ subjects:
     folder: "English"
     color: "#f59e0b"
 
-ollama:
-  base_url: "http://localhost:11434"
-  extraction_model: "qwen2.5vl:3b"
-  reasoning_model: "deepseek-r1:8b"
-  timeout: 180
+lmstudio:
+  base_url: "http://localhost:1234"
+  model: "mistralai/ministral-3-3b"
+  vision_model: "mistralai/ministral-3-3b"
+  timeout: 300
+  vision_timeout: 600
 
 notes:
   latex_folder: "Study Workflow - LaTeX"
@@ -29,7 +30,6 @@ csv:
   path: "/Users/charlesrollston/Desktop/Python/Study_tracker/study_log.csv"
   column_map:
     english: "English"
-    math_adv: "Math Advanced"
     math_ext1: "Math Ext 1"
     math_ext2: "Math Ext 2"
     physics: "Physics"

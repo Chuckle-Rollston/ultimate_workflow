@@ -81,10 +81,10 @@ async function checkOllama() {
     const el = document.getElementById("ollama-badge");
     if (status.online) {
       el.className = "text-xs mt-1 text-green-400";
-      el.textContent = "● Ollama online";
+      el.textContent = "● LM Studio online";
     } else {
       el.className = "text-xs mt-1 text-red-400";
-      el.textContent = "● Ollama offline";
+      el.textContent = "● LM Studio offline";
     }
   } catch {}
 }
@@ -149,7 +149,7 @@ function showSyncResults(s) {
       ${unprocessed > 0 ? `
         <div class="border-t border-gray-700 pt-3">
           <p class="text-gray-300 mb-2">${unprocessed} notes need AI classification.</p>
-          <p class="text-xs text-gray-500 mb-3">AI will read each note and mark it as a <em>class note</em> or <em>practice paper</em>. This takes ~5–10s per note with deepseek-r1.</p>
+          <p class="text-xs text-gray-500 mb-3">AI will read each note and mark it as a <em>class note</em> or <em>practice paper</em>.</p>
           <div class="flex gap-2">
             <button onclick="startAiClassification()" id="ai-classify-btn" class="btn-primary text-xs">Run AI Classification</button>
             <button onclick="document.getElementById('sync-results-panel').innerHTML=''" class="btn-secondary text-xs">Skip for now</button>
@@ -162,6 +162,7 @@ function showSyncResults(s) {
             <div class="bg-gray-700 rounded-full h-1.5 mt-1">
               <div id="ai-progress-bar" class="h-1.5 rounded-full bg-indigo-500 transition-all" style="width:0%"></div>
             </div>
+            <pre id="ai-live-output" class="mt-3 p-2 bg-gray-950 border border-gray-700 rounded text-[11px] text-gray-300 whitespace-pre-wrap font-mono max-h-48 overflow-auto" style="min-height:80px"></pre>
           </div>
         </div>` : `<p class="text-gray-500 text-xs">All notes already processed.</p>`}
     </div>`;
@@ -183,17 +184,29 @@ function pollAiStatus() {
       const s = await api("/api/ai/status");
       const text = document.getElementById("ai-progress-text");
       const bar = document.getElementById("ai-progress-bar");
+      const live = document.getElementById("ai-live-output");
       if (text) text.textContent = s.progress;
       if (bar && s.total > 0) bar.style.width = `${Math.round(s.done / s.total * 100)}%`;
+      if (live) {
+        const out = s.current_output || "";
+        if (live.textContent !== out) {
+          live.textContent = out;
+          live.scrollTop = live.scrollHeight;
+        }
+      }
       if (!s.running) {
         clearInterval(interval);
         const btn = document.getElementById("ai-classify-btn");
         if (btn) { btn.textContent = "Done!"; }
         if (bar) bar.style.width = "100%";
+        if (s.errors && s.errors.length > 0 && text) {
+          text.textContent = `Done with ${s.errors.length} error(s): ${s.errors[0]}`;
+          text.style.color = "#f87171";
+        }
         loadSubjectCards();
       }
     } catch { clearInterval(interval); }
-  }, 2000);
+  }, 500);
 }
 
 // ── Dashboard ─────────────────────────────────────────────────────
@@ -495,7 +508,7 @@ async function markPaper() {
 async function loadAnalysis() {
   const subject = document.getElementById("analysis-subject").value;
   const el = document.getElementById("analysis-content");
-  el.innerHTML = `<p class="text-gray-500 text-sm">Analysing with deepseek-r1... (may take 30s)</p>`;
+  el.innerHTML = `<p class="text-gray-500 text-sm">Analysing with Mistral... (may take a moment)</p>`;
   try {
     const url = subject ? `/api/analysis/weaknesses?subject=${encodeURIComponent(subject)}` : "/api/analysis/weaknesses";
     const data = await api(url);
@@ -573,6 +586,54 @@ async function loadPlan() {
   }
 }
 
+function renderAlgorithm(allocs) {
+  if (!allocs || !allocs.length) return "";
+  const rows = allocs.map(a => {
+    const color = SUBJECT_COLORS[a.subject] || "#6366f1";
+    const behindBadge = a.behind_curve > 1
+      ? `<span style="color:#f87171;font-size:0.7rem">↓ ${a.behind_curve}pts below curve</span>`
+      : `<span style="color:#34d399;font-size:0.7rem">✓ on curve</span>`;
+    const typeLabel = a.type_weight > 1
+      ? `<span style="color:#fbbf24;font-size:0.7rem">exam ×${a.type_weight}</span>`
+      : `<span style="color:#94a3b8;font-size:0.7rem">task ×${a.type_weight}</span>`;
+    const barPct = Math.min(100, Math.round(a.mins / 120 * 100));
+    return `
+      <div class="p-3 bg-gray-900 rounded-lg border border-gray-700">
+        <div class="flex items-center justify-between mb-2">
+          <span class="font-medium text-sm" style="color:${color}">${a.subject}</span>
+          <span class="text-xs text-gray-300 font-mono">${a.mins}min/day</span>
+        </div>
+        <div class="flex gap-3 text-xs text-gray-400 mb-2 flex-wrap">
+          <span>${a.current?.toFixed(0) ?? "?"}% → ${a.target?.toFixed(0) ?? "?"}% (gap ${a.gap}pts)</span>
+          <span>·</span>
+          <span>${a.days_remaining}d to assessment</span>
+          <span>·</span>
+          <span>${a.hours_studied}h studied</span>
+          <span>·</span>
+          ${typeLabel}
+          <span>·</span>
+          ${behindBadge}
+        </div>
+        <div class="text-xs text-gray-600 mb-2">
+          log curve expects ${a.log_expected_score}% · urgency ${(a.urgency * 1000).toFixed(2)} · priority ${a.priority?.toFixed(5) ?? "?"}
+        </div>
+        <div class="bg-gray-700 rounded-full h-1">
+          <div class="h-1 rounded-full" style="width:${barPct}%;background:${color}"></div>
+        </div>
+      </div>`;
+  }).join("");
+
+  return `
+    <div class="mt-8">
+      <h3 class="font-bold text-sm text-gray-400 uppercase tracking-wider mb-3">Priority Algorithm</h3>
+      <p class="text-xs text-gray-500 mb-4">
+        priority = (gap/100) × (1/days) × type_weight × (1 + behind_curve/50)
+        &nbsp;·&nbsp; log curve: expected = current + gap × ln(h+1) / ln(41)
+      </p>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${rows}</div>
+    </div>`;
+}
+
 function renderPlan(data) {
   const el = document.getElementById("plan-content");
   const plan = data.plan || data;
@@ -619,14 +680,15 @@ function renderPlan(data) {
               </div>`).join("") || "<p class='text-gray-500 text-xs'>Rest day</p>"}
           </div>
         </div>`).join("")}
-    </div>`;
+    </div>
+    ${renderAlgorithm(plan._algorithm)}`;
 }
 
 async function generatePlan() {
   const btn = document.getElementById("gen-plan-btn");
   btn.textContent = "Generating...";
   btn.disabled = true;
-  document.getElementById("plan-content").innerHTML = `<p class="text-gray-400 text-sm">Building your study plan with deepseek-r1... (30-60s)</p>`;
+  document.getElementById("plan-content").innerHTML = `<p class="text-gray-400 text-sm">Building your study plan with Mistral...</p>`;
   try {
     await api("/api/study-plan/generate", "POST");
     // Poll for completion
@@ -774,30 +836,34 @@ async function loadGoals() {
     el.innerHTML = subjects.map(s => {
       const g = goalsMap[s.name] || {};
       const color = s.color || "#6366f1";
-      return `<div class="card" id="goal-card-${s.name.replace(/\s/g,'_')}">
+      const key = s.name.replace(/\s/g,'_');
+      return `<div class="card" id="goal-card-${key}">
         <div class="flex items-center gap-3 mb-4">
           <div class="w-3 h-3 rounded-full" style="background:${color}"></div>
           <h3 class="font-bold">${s.name}</h3>
         </div>
-        <div class="grid grid-cols-3 gap-4">
+        <div class="grid grid-cols-3 gap-4 mb-4">
           <div>
             <label class="label">Target Band</label>
             <input type="number" min="1" max="6" value="${g.target_band || 5}"
-              id="goal-band-${s.name.replace(/\s/g,'_')}"
-              class="text-input w-full" />
+              id="goal-band-${key}" class="text-input w-full" />
           </div>
           <div>
             <label class="label">Target Mark (%)</label>
             <input type="number" min="0" max="100" value="${g.target_mark || 85}"
-              id="goal-mark-${s.name.replace(/\s/g,'_')}"
-              class="text-input w-full" />
+              id="goal-mark-${key}" class="text-input w-full" />
           </div>
           <div>
             <label class="label">Priority (1-10)</label>
             <input type="number" min="1" max="10" value="${g.priority || 5}"
-              id="goal-priority-${s.name.replace(/\s/g,'_')}"
-              class="text-input w-full" />
+              id="goal-priority-${key}" class="text-input w-full" />
           </div>
+        </div>
+        <div>
+          <label class="label">Topics I'm studying (one per line)</label>
+          <textarea id="goal-topics-${key}" rows="4" class="text-input w-full font-mono text-xs"
+            placeholder="e.g. Circular Motion&#10;Momentum & Impulse&#10;Electromagnetism"
+            style="resize:vertical">${g.topics || ""}</textarea>
         </div>
         <button onclick="saveGoal('${s.name}')" class="btn-primary mt-4 text-xs">Save</button>
       </div>`;
@@ -814,9 +880,12 @@ async function saveGoal(subjectName) {
     target_band: parseInt(document.getElementById(`goal-band-${key}`).value),
     target_mark: parseFloat(document.getElementById(`goal-mark-${key}`).value),
     priority: parseInt(document.getElementById(`goal-priority-${key}`).value),
+    topics: document.getElementById(`goal-topics-${key}`).value.trim(),
   };
   await api("/api/goals", "POST", payload);
-  alert(`Goal saved for ${subjectName}`);
+  const btn = event.target;
+  btn.textContent = "Saved ✓";
+  setTimeout(() => btn.textContent = "Save", 1500);
 }
 
 // ── Timer ─────────────────────────────────────────────────────────

@@ -88,6 +88,7 @@ _MIGRATIONS = [
     "ALTER TABLE notes ADD COLUMN summary TEXT DEFAULT ''",
     "ALTER TABLE assessments ADD COLUMN source TEXT DEFAULT 'manual'",
     "ALTER TABLE assessments ADD COLUMN completed INTEGER DEFAULT 0",
+    "ALTER TABLE goals ADD COLUMN topics TEXT DEFAULT ''",
     """CREATE TABLE IF NOT EXISTS homework (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         reminder_title TEXT NOT NULL,
