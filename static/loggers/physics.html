@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Physics</title>
+    <style>
+        :root {
+            --bg:     #1c1c1e;
+            --bg2:    #2c2c2e;
+            --bg3:    #3a3a3c;
+            --border: rgba(255,255,255,0.1);
+            --text:   #f2f2f7;
+            --muted:  rgba(235,235,245,0.6);
+            --faint:  rgba(235,235,245,0.28);
+            --blue:   #0a84ff;
+            --blue-d: rgba(10,132,255,0.22);
+        }
+        [data-theme="light"] {
+            --bg:     #f2f2f7;
+            --bg2:    #ffffff;
+            --bg3:    #e5e5ea;
+            --border: rgba(0,0,0,0.1);
+            --text:   #1c1c1e;
+            --muted:  rgba(60,60,67,0.6);
+            --faint:  rgba(60,60,67,0.3);
+            --blue:   #007aff;
+            --blue-d: rgba(0,122,255,0.18);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+            font-size: 15px;
+            line-height: 1.45;
+            min-height: 100vh;
+            padding: 48px 32px 80px;
+            transition: background 0.2s, color 0.2s;
+        }
+
+        .container { max-width: 860px; margin: 0 auto; }
+
+        .kicker {
+            font-size: 11px; font-weight: 500;
+            letter-spacing: 0.09em; text-transform: uppercase;
+            color: var(--muted); margin-bottom: 10px;
+        }
+
+        .top-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+
+        h1 {
+            font-size: clamp(2rem, 4vw, 2.75rem);
+            font-weight: 700; letter-spacing: -0.025em; line-height: 1.05;
+        }
+
+        .desc { color: var(--muted); font-size: 14px; margin-top: 10px; max-width: 560px; line-height: 1.55; }
+
+        .header-btns { display: flex; gap: 8px; align-items: flex-start; flex-shrink: 0; margin-top: 4px; }
+
+        .theme-btn {
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 20px; color: var(--text); font-family: inherit;
+            font-size: 13px; padding: 6px 14px; cursor: pointer; white-space: nowrap;
+        }
+        .theme-btn:hover { background: var(--bg3); }
+
+        .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 28px 0 24px; }
+        @media (max-width: 700px) { .stats { grid-template-columns: 1fr 1fr !important; } }
+        .stat-card { background: var(--bg2); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+        .stat-val { font-size: clamp(1.7rem, 3vw, 2.2rem); font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+        .stat-label { font-size: 12px; color: var(--muted); margin-top: 5px; }
+
+        .legend { background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; padding: 13px 18px; margin-bottom: 36px; }
+        .legend-note { font-size: 12px; color: var(--muted); font-family: "SF Mono","Menlo",monospace; margin-bottom: 10px; }
+        .legend-items { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; }
+        .legend-item { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+        .l-boxes { display: flex; gap: 3px; }
+        .l-cb { width: 17px; height: 17px; border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; position: relative; }
+        .l-cb svg { width: 10px; height: 8px; position: absolute; }
+
+        .course-divider {
+            font-size: 11px; font-weight: 600; letter-spacing: 0.14em;
+            text-transform: uppercase; color: var(--muted);
+            margin: 44px 0 28px; display: flex; align-items: center; gap: 12px;
+        }
+        .course-divider::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
+        .section { margin-bottom: 40px; }
+        .section-label { font-size: 11px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+        .section-title-row { display: flex; justify-content: space-between; align-items: baseline; margin-top: 12px; margin-bottom: 2px; }
+        .section-name { font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+        .section-meta { font-size: 12px; color: var(--muted); flex-shrink: 0; margin-left: 16px; }
+
+        .topic-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+        .topic-row:last-child { border-bottom: none; }
+        .topic-name { flex: 1; font-size: 15px; min-width: 0; }
+        .topic-age { font-size: 11px; color: var(--faint); min-width: 54px; text-align: right; flex-shrink: 0; }
+        .del-btn { background: none; border: none; color: var(--faint); cursor: pointer; font-size: 13px; padding: 2px 4px; opacity: 0; transition: opacity 0.12s, color 0.12s; flex-shrink: 0; }
+        .topic-row:hover .del-btn { opacity: 1; }
+        .del-btn:hover { color: #ff453a; }
+
+        .boxes { display: flex; gap: 4px; flex-shrink: 0; }
+        .cb { width: 17px; height: 17px; border-radius: 4px; border: 1.5px solid var(--border); cursor: pointer; position: relative; flex-shrink: 0; display: flex; align-items: center; justify-content: center; transition: border-color 0.1s; }
+        .cb:hover { border-color: var(--blue); }
+        .cb-fill { position: absolute; inset: 0; border-radius: 3px; background: var(--blue); opacity: 0; pointer-events: none; }
+        .cb-check { position: absolute; opacity: 0; pointer-events: none; z-index: 1; }
+        .cb-num { font-size: 9px; color: var(--faint); font-family: "SF Mono","Menlo",monospace; pointer-events: none; z-index: 1; }
+        .cb.checked { border-color: transparent; }
+        .cb.checked .cb-num { display: none; }
+        .cb.ghost { border-color: transparent; }
+        .cb.ghost .cb-fill { opacity: 0.12 !important; }
+        .cb.ghost .cb-num { display: none; }
+
+        .add-panel { display: none; gap: 8px; flex-wrap: wrap; margin-top: 20px; }
+        .add-panel.open { display: flex; }
+        input[type="text"] { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-family: inherit; font-size: 14px; padding: 8px 12px; outline: none; }
+        input[type="text"]:focus { border-color: var(--blue); }
+        input[type="text"]::placeholder { color: var(--faint); }
+        #addName { flex: 1; min-width: 180px; }
+        #addCat  { min-width: 220px; }
+        .btn-blue { background: var(--blue); border: none; border-radius: 8px; color: #fff; font-family: inherit; font-size: 14px; font-weight: 600; padding: 8px 16px; cursor: pointer; }
+        .btn-blue:hover { opacity: 0.88; }
+        .btn-plain { background: var(--bg3); border: none; border-radius: 8px; color: var(--text); font-family: inherit; font-size: 14px; padding: 8px 14px; cursor: pointer; }
+
+        .actions { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; align-items: center; }
+        .action-btn { background: none; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-family: inherit; font-size: 13px; padding: 7px 13px; cursor: pointer; }
+        .action-btn:hover { border-color: var(--blue); color: var(--blue); }
+        .action-btn.danger:hover { border-color: #ff453a; color: #ff453a; }
+
+        /* ── EDIT BUTTON ── */
+        .edit-toggle-btn {
+            background: none; border: 1px solid var(--border); border-radius: 8px;
+            color: var(--muted); font-family: inherit; font-size: 13px;
+            padding: 7px 13px; cursor: pointer; display: flex; align-items: center; gap: 5px;
+            transition: all 0.15s;
+        }
+        .edit-toggle-btn:hover { border-color: var(--blue); color: var(--blue); }
+        .edit-toggle-btn.active { background: var(--blue); border-color: var(--blue); color: #fff; }
+        .edit-toggle-btn.active:hover { opacity: 0.88; }
+
+        /* ── EDIT MODE GLOBAL STYLES ── */
+        .edit-banner {
+            position: fixed; top: 16px; left: 50%;
+            transform: translateX(-50%) translateY(-70px);
+            background: var(--blue); color: #fff;
+            padding: 8px 20px; border-radius: 20px;
+            font-size: 13px; z-index: 999; pointer-events: none;
+            transition: transform 0.22s cubic-bezier(0.34,1.4,0.64,1);
+            white-space: nowrap;
+        }
+        .edit-banner.show { transform: translateX(-50%) translateY(0); }
+
+        /* All editable elements in edit mode */
+        body.edit-mode [data-etype] {
+            cursor: text;
+            text-decoration: underline;
+            text-decoration-style: dashed;
+            text-decoration-color: var(--blue);
+            text-decoration-thickness: 1.5px;
+            text-underline-offset: 3px;
+            border-radius: 3px;
+            transition: background 0.1s;
+        }
+        body.edit-mode [data-etype]:hover { background: var(--blue-d); }
+        body.edit-mode [data-etype]:focus {
+            outline: 1.5px solid var(--blue); outline-offset: 2px;
+            text-decoration: none; background: var(--bg2);
+            border-radius: 4px; padding: 0 4px;
+        }
+        /* Disable interaction with checkboxes and delete buttons in edit mode */
+        body.edit-mode .cb { pointer-events: none; opacity: 0.35; }
+        body.edit-mode .del-btn { pointer-events: none !important; opacity: 0 !important; }
+        body.edit-mode .action-btn:not(.edit-action) { opacity: 0.4; pointer-events: none; }
+
+        .notif { position: fixed; bottom: 20px; right: 20px; background: var(--bg2); border: 1px solid var(--border); border-radius: 10px; color: var(--text); font-size: 13px; padding: 10px 16px; opacity: 0; transform: translateY(6px); transition: all 0.18s; pointer-events: none; z-index: 998; }
+        .notif.show { opacity: 1; transform: translateY(0); }
+
+        /* ── SAVE ROW ── */
+        .save-row {
+            display: flex; align-items: center; gap: 10px;
+            margin-top: 28px; padding-top: 20px;
+            border-top: 1px solid var(--border);
+            flex-wrap: wrap;
+        }
+        .save-btn {
+            background: var(--bg2); border: 1px solid var(--border);
+            border-radius: 8px; color: var(--text); font-family: inherit;
+            font-size: 13px; padding: 7px 14px; cursor: pointer;
+        }
+        .save-btn:hover { border-color: var(--blue); color: var(--blue); }
+        .load-btn { cursor: pointer; }
+        .save-hint { font-size: 12px; color: var(--faint); }
+
+        @media (max-width: 600px) {
+            body { padding: 28px 16px 60px; }
+            .stats { grid-template-columns: 1fr 1fr; }
+            .cb { width: 15px; height: 15px; }
+            .boxes { gap: 3px; }
+            h1 { font-size: 1.8rem; }
+            .section-title-row { flex-direction: column; gap: 2px; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+
+    <div class="kicker" id="elKicker"></div>
+
+    <div class="top-row">
+        <div>
+            <h1 id="elTitle"></h1>
+            <p class="desc" id="elDesc"></p>
+        </div>
+        <div class="header-btns">
+            <button class="theme-btn" id="themeBtn" onclick="toggleTheme()">☀ Light</button>
+        </div>
+    </div>
+
+    <div class="stats">
+        <div class="stat-card">
+            <div class="stat-val" id="sMastery">0%</div>
+            <div class="stat-label" id="elStat1"></div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-val" id="sMastered">0/25</div>
+            <div class="stat-label" id="elStat2"></div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-val" id="sStarted">0</div>
+            <div class="stat-label" id="elStat3"></div>
+        </div>
+        <div class="stat-card">
+            <div class="stat-val" id="sHours">0h</div>
+            <div class="stat-label">hours studied</div>
+        </div>
+    </div>
+
+    <div class="legend">
+        <div class="legend-note" id="elLegendNote"></div>
+        <div class="legend-items">
+            <div class="legend-item">
+                <div class="l-boxes" id="legendBoxes"></div>
+                <span id="elLegend1"></span>
+            </div>
+            <div class="legend-item" style="margin-left:auto;font-size:12px;color:var(--muted);">
+                <span id="elLegend2"></span>
+            </div>
+        </div>
+    </div>
+
+    <div id="topicsContainer"></div>
+
+    <div class="add-panel" id="addPanel">
+        <input type="text" id="addName" placeholder="Topic name">
+        <input type="text" id="addCat"  placeholder="Category name">
+        <button class="btn-blue"  onclick="addTopic()">Add</button>
+        <button class="btn-plain" onclick="closeAdd()">Cancel</button>
+    </div>
+
+    <div class="actions">
+        <button class="action-btn" onclick="openAdd()">+ Add topic</button>
+        <button class="action-btn" onclick="doRender()">↻ Refresh decay</button>
+        <button class="action-btn danger" onclick="resetAll()">Reset all</button>
+        <button class="edit-toggle-btn edit-action" id="editBtn" onclick="toggleEdit()">✏ Edit layout</button>
+    </div>
+
+    <div class="save-row">
+        <button class="save-btn" onclick="exportSave()">↓ Save to file</button>
+        <label class="save-btn load-btn">
+            ↑ Load from file
+            <input type="file" id="fileInput" accept=".json" onchange="importSave(event)" style="display:none;">
+        </label>
+        <span class="save-hint" id="saveHint"></span>
+    </div>
+
+</div>
+
+<div class="edit-banner" id="editBanner">✏ Edit mode — click any text to rename it · Enter or click away to confirm</div>
+<div class="notif" id="notif"></div>
+
+<script>
+// ─── TOPICS ───────────────────────────────────────────────────
+const DEFAULTS = [
+    { id:'k11', name:'Motion in a straight line', cat:'Module 1: Kinematics', course:'y11' },
+    { id:'k12', name:'Motion on a plane (vectors)', cat:'Module 1: Kinematics', course:'y11' },
+    { id:'d11', name:'Forces, Newton\'s laws', cat:'Module 2: Dynamics', course:'y11' },
+    { id:'d12', name:'Momentum, energy and simple machines', cat:'Module 2: Dynamics', course:'y11' },
+    { id:'d13', name:'Work, energy and power', cat:'Module 2: Dynamics', course:'y11' },
+    { id:'w11', name:'Wave properties (transverse, longitudinal)', cat:'Module 3: Waves & Thermodynamics', course:'y11' },
+    { id:'w12', name:'Wave behaviour (reflection, refraction, interference)', cat:'Module 3: Waves & Thermodynamics', course:'y11' },
+    { id:'w13', name:'Sound waves, ray model of light', cat:'Module 3: Waves & Thermodynamics', course:'y11' },
+    { id:'w14', name:'Thermodynamics — heat transfer', cat:'Module 3: Waves & Thermodynamics', course:'y11' },
+    { id:'e11', name:'Electrostatics, Coulomb\'s law', cat:'Module 4: Electricity & Magnetism', course:'y11' },
+    { id:'e12', name:'Electric circuits — Ohm\'s law, Kirchhoff', cat:'Module 4: Electricity & Magnetism', course:'y11' },
+    { id:'e13', name:'Magnetism — fields and forces', cat:'Module 4: Electricity & Magnetism', course:'y11' },
+    { id:'a11', name:'Projectile motion', cat:'Module 5: Advanced Mechanics', course:'y12' },
+    { id:'a12', name:'Circular motion', cat:'Module 5: Advanced Mechanics', course:'y12' },
+    { id:'a13', name:'Motion in gravitational fields', cat:'Module 5: Advanced Mechanics', course:'y12' },
+    { id:'em1', name:'Charged particles in electric fields', cat:'Module 6: Electromagnetism', course:'y12' },
+    { id:'em2', name:'Magnetic fields, force on conductors', cat:'Module 6: Electromagnetism', course:'y12' },
+    { id:'em3', name:'Electromagnetic induction (Faraday/Lenz)', cat:'Module 6: Electromagnetism', course:'y12' },
+    { id:'em4', name:'Generators, motors, transformers', cat:'Module 6: Electromagnetism', course:'y12' },
+    { id:'l11', name:'Wave/particle models, EM spectrum', cat:'Module 7: The Nature of Light', course:'y12' },
+    { id:'l12', name:'Wave-particle duality, photoelectric effect', cat:'Module 7: The Nature of Light', course:'y12' },
+    { id:'l13', name:'Special relativity', cat:'Module 7: The Nature of Light', course:'y12' },
+    { id:'u11', name:'Origin of the elements (stellar nucleosynthesis)', cat:'Module 8: From the Universe to the Atom', course:'y12' },
+    { id:'u12', name:'Structure of the atom (Rutherford, Bohr)', cat:'Module 8: From the Universe to the Atom', course:'y12' },
+    { id:'u13', name:'Quantum mechanical nature of the atom', cat:'Module 8: From the Universe to the Atom', course:'y12' },
+    { id:'u14', name:'Properties of the nucleus, radioactivity', cat:'Module 8: From the Universe to the Atom', course:'y12' },
+    { id:'u15', name:'Standard model of matter', cat:'Module 8: From the Universe to the Atom', course:'y12' },
+];
+
+const DEFAULT_META = {
+    kicker       : 'Year 11 & 12 · Syllabus Mastery',
+    title        : 'Physics',
+    desc         : 'A working tracker for your progress through the HSC Physics syllabus (modules 1–8). Click a box to set your level on each topic; everything saves automatically to this browser.',
+    stat1        : 'overall mastery',
+    stat2        : 'fully mastered',
+    stat3        : 'started',
+    legendNote   : 'Mastery levels — click box N to log a score of N/10. Boxes drop and fade as days pass; repeat practice slows the decay.',
+    legend1      : 'Fresh score, lower boxes solid · upper boxes already fading',
+    legend2      : 'Ghost = previously earned, now lost',
+    hscLabel     : 'Year 11',
+    prelimLabel  : 'Year 12',
+    prelimDivider: 'Year 12 Content',
+};
+
+// ─── FORGETTING CURVE ─────────────────────────────────────────
+const BASE_S = 9.5, STEP_S = 2.4;
+
+function retention(rec) {
+    if (!rec.lastPracticed || rec.score === 0) return 0;
+    const days = (Date.now() - rec.lastPracticed) / 86400000;
+    return Math.max(0, Math.min(1, Math.exp(-days / (BASE_S + rec.sessions * STEP_S))));
+}
+function effectiveScore(rec) { return rec.score * retention(rec); }
+function boxOpacity(i, total, ret) {
+    const pos = total > 1 ? (i - 1) / (total - 1) : 0;
+    return Math.max(0.08, (0.95 + (0.38 - 0.95) * pos) * Math.pow(ret, 0.55));
+}
+
+// ─── STORAGE ──────────────────────────────────────────────────
+const KEY = 'studylog_physics_v1';
+
+const SUBJECT = 'physics';
+const API_URL = '/api/trackers/' + SUBJECT;
+
+function _defaultData() {
+    const d = { topics: DEFAULTS.map(t => ({...t})), records: {}, meta: {...DEFAULT_META}, sectionLabels: {}, catCourse: {} };
+    DEFAULTS.forEach(t => {
+        d.records[t.id]        = { score:0, sessions:0, lastPracticed:null };
+        d.catCourse[t.cat]     = t.course;
+        d.sectionLabels[t.cat] = t.course === 'y12' ? DEFAULT_META.prelimLabel : DEFAULT_META.hscLabel;
+    });
+    return d;
+}
+
+async function loadFromServer() {
+    try {
+        const res = await fetch(API_URL);
+        if (!res.ok) throw 0;
+        const j = await res.json();
+        if (j && j.data && j.data.topics && j.data.records) return j.data;
+    } catch(e) {}
+    return _defaultData();
+}
+
+let _saveTimer = null;
+function save() {
+    // Debounce: bursty clicks coalesce into one PUT
+    clearTimeout(_saveTimer);
+    _saveTimer = setTimeout(() => {
+        fetch(API_URL, {
+            method: 'PUT',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(data)
+        }).catch(() => {});
+    }, 250);
+}
+
+let data = _defaultData();
+
+
+// ─── EDIT MODE ────────────────────────────────────────────────
+let editMode = false;
+
+// IDs of static header elements and which meta field they map to
+const STATIC_EDITABLE = [
+    ['elKicker','kicker'], ['elTitle','title'], ['elDesc','desc'],
+    ['elStat1','stat1'],   ['elStat2','stat2'],  ['elStat3','stat3'],
+    ['elLegendNote','legendNote'], ['elLegend1','legend1'], ['elLegend2','legend2'],
+];
+
+function enableStaticEditable() {
+    STATIC_EDITABLE.forEach(([id, field]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.contentEditable = 'true';
+        el.setAttribute('data-etype', 'meta');
+        el.setAttribute('data-e', field);
+    });
+}
+
+function disableStaticEditable() {
+    STATIC_EDITABLE.forEach(([id, field]) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const val = el.textContent.trim();
+        if (val) data.meta[field] = val;
+        el.contentEditable = 'false';
+        el.removeAttribute('data-etype');
+        el.removeAttribute('data-e');
+    });
+    save();
+}
+
+function toggleEdit() {
+    editMode = !editMode;
+    document.body.classList.toggle('edit-mode', editMode);
+    document.getElementById('editBtn').classList.toggle('active', editMode);
+    document.getElementById('editBtn').textContent = editMode ? '✓ Done editing' : '✏ Edit layout';
+    document.getElementById('editBanner').classList.toggle('show', editMode);
+
+    if (editMode) {
+        enableStaticEditable();
+        renderTopics();   // re-render topics with contenteditable attrs
+        notify('Click any text to rename it');
+    } else {
+        disableStaticEditable();
+        doRender();       // full re-render with saved values
+        notify('Changes saved');
+    }
+}
+
+// Save edits from dynamic (topics container) elements on blur
+document.addEventListener('focusout', e => {
+    if (!editMode) return;
+    const el = e.target;
+    if (!el.hasAttribute('data-etype')) return;
+    const type  = el.getAttribute('data-etype');
+    const value = el.textContent.trim();
+    if (!value) return;
+
+    if (type === 'meta') {
+        data.meta[el.getAttribute('data-e')] = value;
+        save();
+    } else if (type === 'topicname') {
+        const t = data.topics.find(t => t.id === el.getAttribute('data-e'));
+        if (t) { t.name = value; save(); }
+    } else if (type === 'catname') {
+        const oldCat = el.getAttribute('data-e');
+        if (oldCat && value !== oldCat) {
+            const lbl = data.sectionLabels[oldCat];
+            const crs = data.catCourse[oldCat];
+            data.topics.forEach(t => { if (t.cat === oldCat) t.cat = value; });
+            delete data.sectionLabels[oldCat];
+            delete data.catCourse[oldCat];
+            data.sectionLabels[value] = lbl || value;
+            data.catCourse[value]     = crs || 'custom';
+            el.setAttribute('data-e', value);
+            save();
+        }
+    } else if (type === 'sectionlabel') {
+        const cat = el.getAttribute('data-e');
+        if (cat) { data.sectionLabels[cat] = value; save(); }
+    } else if (type === 'divider') {
+        data.meta.prelimDivider = value; save();
+    }
+});
+
+// Enter = commit (blur)
+document.addEventListener('keydown', e => {
+    if (editMode && e.key === 'Enter' && e.target.hasAttribute('data-etype')) {
+        e.preventDefault(); e.target.blur(); return;
+    }
+    if (!editMode) {
+        const panel = document.getElementById('addPanel');
+        if (panel.classList.contains('open')) {
+            if (e.key === 'Enter')  addTopic();
+            if (e.key === 'Escape') closeAdd();
+        }
+    }
+});
+
+// ─── LOG SCORE ────────────────────────────────────────────────
+function logScore(id, score) {
+    if (editMode) return;
+    const r = data.records[id];
+    r.score = score; r.sessions++; r.lastPracticed = Date.now();
+    save(); doRender();
+    notify(score + '/10 logged');
+}
+
+// ─── RENDER ───────────────────────────────────────────────────
+function doRender() {
+    renderStatic();
+    renderTopics();
+    updateStats();
+    renderLegend();
+    if (editMode) enableStaticEditable();
+}
+
+function renderStatic() {
+    STATIC_EDITABLE.forEach(([id, field]) => {
+        const el = document.getElementById(id);
+        if (!el || document.activeElement === el) return;
+        el.textContent = data.meta[field] || '';
+    });
+    document.title = data.meta.title || 'Study Logger';
+}
+
+function renderTopics() {
+    const catOrder = [], catMap = {};
+    data.topics.forEach(t => {
+        if (!catMap[t.cat]) { catMap[t.cat] = []; catOrder.push(t.cat); }
+        catMap[t.cat].push(t);
+    });
+
+    const prelimCats = new Set(
+        data.topics.filter(t => (data.catCourse[t.cat] || t.course) === 'y12').map(t => t.cat)
+    );
+
+    const E = editMode;
+    // helper: returns contenteditable attrs string when in edit mode
+    const ea = (type, key) => E
+        ? `contenteditable="true" data-etype="${type}" data-e="${String(key).replace(/"/g,'&quot;')}"`
+        : '';
+
+    let html = '', shownPrelim = false;
+
+    catOrder.forEach(cat => {
+        const topics = catMap[cat];
+        const isPrelim = prelimCats.has(cat);
+
+        if (!shownPrelim && isPrelim) {
+            const divText = data.meta.prelimDivider || DEFAULT_META.prelimDivider;
+            html += `<div class="course-divider"><span ${ea('divider','x')}>${divText}</span></div>`;
+            shownPrelim = true;
+        }
+
+        let effTotal = 0, mastered = 0;
+        topics.forEach(t => { const ev = effectiveScore(data.records[t.id]); effTotal += ev; if (ev >= 9) mastered++; });
+        const pct = Math.round((effTotal / (topics.length * 10)) * 100);
+
+        const sLabel = data.sectionLabels[cat]
+            || (isPrelim ? data.meta.prelimLabel : data.meta.hscLabel);
+
+        html += `<div class="section">
+            <div class="section-label" ${ea('sectionlabel', cat)}>${sLabel}</div>
+            <div class="section-title-row">
+                <div class="section-name" ${ea('catname', cat)}>${cat}</div>
+                <span class="section-meta">${pct}% · ${mastered}/${topics.length} mastered</span>
+            </div>`;
+
+        topics.forEach(t => {
+            const r   = data.records[t.id];
+            const ret = retention(r);
+            const eff = effectiveScore(r);
+            const N   = Math.round(eff);
+
+            let age = '';
+            if (r.lastPracticed) {
+                const d = (Date.now() - r.lastPracticed) / 86400000;
+                if      (d < 1/24) age = 'just now';
+                else if (d < 1)    age = Math.round(d*24) + 'h ago';
+                else if (d < 2)    age = '1d ago';
+                else               age = Math.floor(d) + 'd ago';
+            }
+
+            let boxes = '';
+            for (let i = 1; i <= 10; i++) {
+                let cls = '', fillInline = '', chk = '';
+                if (i <= N) {
+                    cls = 'checked';
+                    const op = boxOpacity(i, N, ret);
+                    fillInline = `style="opacity:${op.toFixed(3)}"`;
+                    chk = `<svg class="cb-check" width="10" height="8" viewBox="0 0 10 8" fill="none">
+                        <polyline points="1,4 4,7 9,1" stroke="white" stroke-width="1.6"
+                        stroke-linecap="round" stroke-linejoin="round" opacity="${Math.max(0.15,op).toFixed(2)}"/></svg>`;
+                } else if (i <= r.score && r.score > 0) {
+                    cls = 'ghost';
+                }
+                boxes += `<div class="cb ${cls}" onclick="logScore('${t.id}',${i})" title="${i}/10">
+                    <div class="cb-fill" ${fillInline}></div>${chk}
+                    <span class="cb-num">${i}</span></div>`;
+            }
+
+            html += `<div class="topic-row">
+                <span class="topic-name" ${ea('topicname', t.id)}>${t.name}</span>
+                <div class="boxes">${boxes}</div>
+                <span class="topic-age">${age}</span>
+                <button class="del-btn" onclick="delTopic('${t.id}')">✕</button>
+            </div>`;
+        });
+        html += `</div>`;
+    });
+
+    document.getElementById('topicsContainer').innerHTML = html;
+}
+
+function updateStats() {
+    let effTotal = 0, mastered = 0, started = 0;
+    const n = data.topics.length;
+    data.topics.forEach(t => {
+        const e = effectiveScore(data.records[t.id]);
+        effTotal += e;
+        if (e >= 9) mastered++;
+        if (data.records[t.id].score > 0) started++;
+    });
+    document.getElementById('sMastery').textContent  = Math.round((effTotal/(n*10))*100) + '%';
+    document.getElementById('sMastered').textContent = mastered + '/' + n;
+    document.getElementById('sStarted').textContent  = started;
+}
+
+function renderLegend() {
+    const el = document.getElementById('legendBoxes');
+    let html = '';
+    const ret = 0.82, total = 5;
+    for (let i = 1; i <= 7; i++) {
+        if (i <= total) {
+            const op = boxOpacity(i, total, ret);
+            html += `<div class="l-cb" style="background:var(--blue);border-radius:4px;opacity:${op.toFixed(2)};">
+                <svg viewBox="0 0 10 8" fill="none"><polyline points="1,4 4,7 9,1" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>`;
+        } else {
+            html += `<div class="l-cb" style="background:var(--blue);border-radius:4px;opacity:0.12;"></div>`;
+        }
+    }
+    for (let i = 0; i < 3; i++) html += `<div class="l-cb" style="border:1.5px solid var(--border);border-radius:4px;"></div>`;
+    el.innerHTML = html;
+}
+
+// ─── ADD / DELETE ─────────────────────────────────────────────
+function openAdd() {
+    if (editMode) return;
+    document.getElementById('addPanel').classList.add('open');
+    document.getElementById('addName').focus();
+}
+function closeAdd() {
+    document.getElementById('addPanel').classList.remove('open');
+    document.getElementById('addName').value = '';
+    document.getElementById('addCat').value  = '';
+}
+function addTopic() {
+    const name = document.getElementById('addName').value.trim();
+    const cat  = document.getElementById('addCat').value.trim() || 'Custom';
+    if (!name) return;
+    const id = 'u' + Date.now();
+    data.topics.push({ id, name, cat, course:'custom' });
+    data.records[id]        = {score:0,sessions:0,lastPracticed:null};
+    data.catCourse[cat]     = data.catCourse[cat]     || 'custom';
+    data.sectionLabels[cat] = data.sectionLabels[cat] || cat;
+    save(); closeAdd(); doRender();
+    notify('Topic added');
+}
+function delTopic(id) {
+    if (editMode) return;
+    if (!confirm('Remove this topic?')) return;
+    data.topics = data.topics.filter(t => t.id !== id);
+    delete data.records[id];
+    save(); doRender();
+}
+function resetAll() {
+    if (editMode) return;
+    if (!confirm('Reset all scores and history?')) return;
+    data.topics.forEach(t => { data.records[t.id] = {score:0,sessions:0,lastPracticed:null}; });
+    save(); doRender(); notify('Reset');
+}
+
+// ─── THEME ────────────────────────────────────────────────────
+function toggleTheme() {
+    const light = document.documentElement.getAttribute('data-theme') === 'light';
+    document.documentElement.setAttribute('data-theme', light ? 'dark' : 'light');
+    document.getElementById('themeBtn').textContent = light ? '☀ Light' : '🌙 Dark';
+    localStorage.setItem('physics_theme', light ? 'dark' : 'light');
+}
+const st = localStorage.getItem('physics_theme');
+if (st) {
+    document.documentElement.setAttribute('data-theme', st);
+    document.getElementById('themeBtn').textContent = st === 'light' ? '🌙 Dark' : '☀ Light';
+}
+
+function notify(msg) {
+    const el = document.getElementById('notif');
+    el.textContent = msg; el.classList.add('show');
+    clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+// ─── EXPORT / IMPORT ──────────────────────────────────────────
+function exportSave() {
+    const json     = JSON.stringify(data, null, 2);
+    const blob     = new Blob([json], { type: 'application/json' });
+    const url      = URL.createObjectURL(blob);
+    const a        = document.createElement('a');
+    const subject  = (data.meta && data.meta.title) ? data.meta.title.replace(/[^a-z0-9]/gi, '-').toLowerCase() : 'study-log';
+    a.href         = url;
+    a.download     = subject + '-save.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    setSaveHint('Saved — keep this file somewhere safe.');
+}
+
+function importSave(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+        try {
+            const imported = JSON.parse(ev.target.result);
+            if (!imported.topics || !imported.records) throw new Error('Bad format');
+            data = imported;
+            // fill missing meta keys
+            if (!data.meta) data.meta = {...DEFAULT_META};
+            Object.keys(DEFAULT_META).forEach(k => { if (!data.meta[k]) data.meta[k] = DEFAULT_META[k]; });
+            if (!data.sectionLabels) data.sectionLabels = {};
+            if (!data.catCourse)     data.catCourse     = {};
+            save();
+            doRender();
+            setSaveHint('Loaded from file.');
+            notify('Save file loaded');
+        } catch(err) {
+            notify('Could not read that file');
+        }
+    };
+    reader.readAsText(file);
+    // reset so the same file can be re-loaded if needed
+    e.target.value = '';
+}
+
+function setSaveHint(msg) {
+    const el = document.getElementById('saveHint');
+    if (!el) return;
+    el.textContent = msg;
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.textContent = ''; }, 4000);
+}
+
+// ─── INIT ─────────────────────────────────────────────────────
+(async () => {
+    data = await loadFromServer();
+    if (!data.meta)          data.meta          = {...DEFAULT_META};
+    if (!data.sectionLabels) data.sectionLabels = {};
+    if (!data.catCourse)     data.catCourse     = {};
+    Object.keys(DEFAULT_META).forEach(k => { if (!data.meta[k]) data.meta[k] = DEFAULT_META[k]; });
+    data.topics.forEach(t => {
+        if (!data.records[t.id])       data.records[t.id]       = {score:0,sessions:0,lastPracticed:null};
+        if (!data.catCourse[t.cat])    data.catCourse[t.cat]    = t.course || 'custom';
+        if (!data.sectionLabels[t.cat]) data.sectionLabels[t.cat] = (t.course==='y12') ? data.meta.prelimLabel : data.meta.hscLabel;
+    });
+    doRender();
+    // Pull total study hours for this subject (timer history)
+    try {
+        const r = await fetch('/api/trackers/' + SUBJECT + '/stats');
+        if (r.ok) {
+            const j = await r.json();
+            const el = document.getElementById('sHours');
+            if (el) el.textContent = (j.hours || 0) + 'h';
+        }
+    } catch(e) {}
+})();
+setInterval(() => { if (!editMode) doRender(); }, 5 * 60 * 1000);
+</script>
+</body>
+</html>

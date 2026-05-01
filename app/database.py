@@ -89,6 +89,11 @@ _MIGRATIONS = [
     "ALTER TABLE assessments ADD COLUMN source TEXT DEFAULT 'manual'",
     "ALTER TABLE assessments ADD COLUMN completed INTEGER DEFAULT 0",
     "ALTER TABLE goals ADD COLUMN topics TEXT DEFAULT ''",
+    """CREATE TABLE IF NOT EXISTS tracker_data (
+        subject TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )""",
     """CREATE TABLE IF NOT EXISTS homework (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         reminder_title TEXT NOT NULL,

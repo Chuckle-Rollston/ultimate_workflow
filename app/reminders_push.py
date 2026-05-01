@@ -7,7 +7,9 @@ from pathlib import Path
 STUDY_LIST = "Study Plan"
 SESSION_START_HOUR = 15
 SESSION_START_MIN = 30
-BREAK_MINS = 5  # gap between back-to-back sessions
+BREAK_MINS = 5
+SESSION_END_HOUR = 19    # hard 7pm cutoff
+SESSION_END_MIN  = 0
 
 
 def _run_script(script: str, timeout: int = 30) -> tuple[bool, str]:
@@ -76,35 +78,61 @@ def _build_push_script(sessions_by_day: list[list[dict]]) -> str:
 
 def _schedule_sessions(plan: dict) -> list[list[dict]]:
     """
-    Map plan days to real dates starting tomorrow.
-    Pack sessions back-to-back from SESSION_START_HOUR:SESSION_START_MIN.
+    Map plan days to real dates starting tomorrow. Each day has either
+    explicit `free_windows` (from calendar 'free'/'study' markers) or falls
+    back to the default 3:30pm-7pm window. Sessions are packed back-to-back
+    inside the available windows.
     """
     tomorrow = date.today() + timedelta(days=1)
     days = plan.get("days", [])
+    default_window = (SESSION_START_HOUR * 60 + SESSION_START_MIN,
+                      SESSION_END_HOUR   * 60 + SESSION_END_MIN)
     result = []
 
     for i, day in enumerate(days):
         real_date = tomorrow + timedelta(days=i)
         sessions = day.get("sessions") or []
-        current_hour = SESSION_START_HOUR
-        current_min = SESSION_START_MIN
+
+        # free_windows from planner are tuples of (start_min, end_min)
+        windows = list(day.get("free_windows") or [])
+        if not windows:
+            windows = [default_window]
+        # Sort windows in chronological order
+        windows.sort(key=lambda w: w[0])
+
         day_sessions = []
+        win_idx = 0
+        cur_min = windows[0][0] if windows else default_window[0]
 
         for s in sessions:
             dur = int(s.get("duration_mins", 60))
-            dt = datetime(real_date.year, real_date.month, real_date.day,
-                          current_hour, current_min)
-            day_sessions.append({
-                "subject": s.get("subject", "Study"),
-                "topic": s.get("topic", ""),
-                "activity": s.get("activity", ""),
-                "duration_mins": dur,
-                "datetime": dt,
-            })
-            # Advance clock
-            total_mins = current_hour * 60 + current_min + dur + BREAK_MINS
-            current_hour = total_mins // 60
-            current_min = total_mins % 60
+            placed = False
+            while win_idx < len(windows):
+                ws, we = windows[win_idx]
+                if cur_min < ws:
+                    cur_min = ws
+                remaining = we - cur_min
+                if remaining < 10:
+                    win_idx += 1
+                    if win_idx < len(windows):
+                        cur_min = windows[win_idx][0]
+                    continue
+                actual = min(dur, remaining)
+                hour, minute = divmod(cur_min, 60)
+                dt = datetime(real_date.year, real_date.month, real_date.day,
+                              hour, minute)
+                day_sessions.append({
+                    "subject":       s.get("subject", "Study"),
+                    "topic":         s.get("topic", ""),
+                    "activity":      s.get("activity", ""),
+                    "duration_mins": actual,
+                    "datetime":      dt,
+                })
+                cur_min += actual + BREAK_MINS
+                placed = True
+                break
+            if not placed:
+                break  # no remaining window fits
 
         result.append(day_sessions)
 

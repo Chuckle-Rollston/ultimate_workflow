@@ -380,6 +380,62 @@ async def generate_plan_endpoint(background_tasks: BackgroundTasks):
     return {"message": "Plan generation started (takes ~30s)"}
 
 
+# ── Trackers (per-subject syllabus loggers) ───────────────────────
+
+import json as _json
+
+@app.get("/api/trackers/{subject}")
+async def get_tracker(subject: str):
+    async with aiosqlite.connect(get_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        row = await db.execute_fetchall(
+            "SELECT data_json FROM tracker_data WHERE subject = ?", (subject,)
+        )
+        if not row:
+            return {"data": None}
+        return {"data": _json.loads(row[0]["data_json"])}
+
+
+_TRACKER_TO_SUBJECT = {
+    "ext1":      "Math Ext 1",
+    "ext2":      "Math Ext 2",
+    "physics":   "Physics",
+    "english":   "English",
+    "economics": "Economics",
+}
+
+
+@app.get("/api/trackers/{subject}/stats")
+async def tracker_stats(subject: str):
+    """Hours studied (from timer) for the subject this tracker represents."""
+    full_name = _TRACKER_TO_SUBJECT.get(subject)
+    if not full_name:
+        return {"hours": 0.0, "sessions": 0, "subject": subject}
+    async with aiosqlite.connect(get_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        rows = await db.execute_fetchall(
+            "SELECT COALESCE(SUM(duration_mins), 0) AS mins, COUNT(*) AS n "
+            "FROM study_sessions WHERE subject = ? AND ended_at IS NOT NULL",
+            (full_name,),
+        )
+        mins = float(rows[0]["mins"] or 0)
+        n = int(rows[0]["n"] or 0)
+    return {"hours": round(mins / 60, 1), "sessions": n, "subject": full_name}
+
+
+@app.put("/api/trackers/{subject}")
+async def put_tracker(subject: str, payload: dict):
+    blob = _json.dumps(payload)
+    async with aiosqlite.connect(get_db_path()) as db:
+        await db.execute(
+            "INSERT INTO tracker_data (subject, data_json, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+            "ON CONFLICT(subject) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP",
+            (subject, blob),
+        )
+        await db.commit()
+    return {"ok": True}
+
+
 # ── Assessments ───────────────────────────────────────────────────
 
 class Assessment(BaseModel):
@@ -408,6 +464,17 @@ async def add_assessment(a: Assessment):
         )
         await db.commit()
         return {"id": cur.lastrowid}
+
+
+@app.put("/api/assessments/{assessment_id}")
+async def update_assessment(assessment_id: int, a: Assessment):
+    async with aiosqlite.connect(get_db_path()) as db:
+        await db.execute(
+            "UPDATE assessments SET subject=?, title=?, type=?, date=?, weight=?, notes=? WHERE id=?",
+            (a.subject, a.title, a.type, a.date, a.weight, a.notes, assessment_id),
+        )
+        await db.commit()
+    return {"ok": True}
 
 
 @app.delete("/api/assessments/{assessment_id}")

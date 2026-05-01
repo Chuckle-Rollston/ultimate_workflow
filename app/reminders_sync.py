@@ -8,11 +8,14 @@ from .database import get_db_path
 _SUBJECT_PATTERNS = [
     (r"\bme2\b|math\s*ext\s*2|maths\s*ext\s*2", "Math Ext 2"),
     (r"\bme1\b|math\s*ext\s*1|maths\s*ext\s*1", "Math Ext 1"),
-    (r"math\s*adv|maths\s*adv|math\s*advanced", "Math Advanced"),
-    (r"\bphysics\b|\bphys\b", "Physics"),
-    (r"\becon\b|\beconomics\b|\beconomic\b", "Economics"),
-    (r"\benglish\b|\beng\b", "English"),
+    (r"math\s*ext\b|maths\s*ext\b",              "Math Ext 1"),  # no number → default to Ext 1
+    (r"\bphysics\b|\bphys\b",                    "Physics"),
+    (r"\becon\b|\beconomics\b|\beconomic\b",      "Economics"),
+    (r"\benglish\b|\beng\b",                      "English"),
 ]
+
+# Lists whose reminders should never be imported (e.g. our own Study Plan pushes)
+_SKIP_LISTS = {"Study Plan", "Scheduled Reminders"}
 
 
 def _parse_subject(title: str) -> str:
@@ -76,9 +79,24 @@ async def sync_hw_reminders() -> dict:
         db.row_factory = aiosqlite.Row
 
         for r in reminders:
+            # Skip our own generated lists
+            if r["list"] in _SKIP_LISTS:
+                continue
+
+            title_lower = r["title"].lower()
+            is_exam = "exam" in title_lower
+            is_hw   = ("hw" in title_lower or "homework" in title_lower
+                       or "assignment" in title_lower or "due" in title_lower)
             subject = _parse_subject(r["title"])
+            has_subject = subject != "General"
+
+            # Keep only school-relevant reminders
+            if not is_exam and not is_hw and not has_subject:
+                continue
+
             due_date = _parse_date(r["due_raw"])
             is_done = 1 if r["completed"] else 0
+            item_type = "exam" if is_exam else "homework"
 
             existing = await db.execute_fetchall(
                 "SELECT id, is_completed FROM homework WHERE reminder_title = ? AND source_list = ?",
@@ -103,12 +121,11 @@ async def sync_hw_reminders() -> dict:
             if not due_date:
                 no_date += 1
 
-            # Insert into assessments if it has a due date
             assessment_id = None
             if due_date:
                 cur = await db.execute(
                     "INSERT OR IGNORE INTO assessments (subject, title, type, date, weight, notes, source, completed) VALUES (?,?,?,?,?,?,?,?)",
-                    (subject, r["title"], "homework", due_date, 0, "From Reminders", "reminders", is_done)
+                    (subject, r["title"], item_type, due_date, 0, "From Reminders", "reminders", is_done)
                 )
                 assessment_id = cur.lastrowid or None
 

@@ -58,9 +58,30 @@ function showView(name) {
     assessments: loadAssessments,
     goals: loadGoals,
     timer: loadTimerView,
+    trackers: () => loadTracker(window._currentTracker || "ext1"),
   };
   loaders[name]?.();
 }
+
+function loadTracker(name) {
+  window._currentTracker = name;
+  const frame = document.getElementById("tracker-frame");
+  if (frame && frame.getAttribute("src") !== `/static/loggers/${name}.html`) {
+    frame.src = `/static/loggers/${name}.html`;
+  }
+  document.querySelectorAll(".tracker-tab").forEach(b => {
+    const active = b.dataset.tracker === name;
+    b.classList.toggle("btn-primary", active);
+    b.classList.toggle("btn-secondary", !active);
+  });
+}
+window.loadTracker = loadTracker;
+
+// Event delegation as a safety net (works even if inline onclick is stripped)
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".tracker-tab");
+  if (btn && btn.dataset.tracker) loadTracker(btn.dataset.tracker);
+});
 
 // ── API ───────────────────────────────────────────────────────────
 async function api(path, method = "GET", body = null) {
@@ -665,11 +686,20 @@ function renderPlan(data) {
       ${remBadge}
     </div>
     <div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-      ${days.map(day => `
+      ${days.map(day => {
+        const isBusy = day.available_mins === 0;
+        const calNote = day.calendar_note || "";
+        return `
         <div class="card">
-          <h3 class="font-bold mb-3">${day.day}</h3>
+          <div class="flex items-center justify-between mb-2">
+            <h3 class="font-bold">${day.day}</h3>
+            ${day.date ? `<span class="text-xs text-gray-500">${day.date}</span>` : ""}
+          </div>
+          ${calNote ? `<p class="text-xs mb-3 ${isBusy ? 'text-red-400' : 'text-yellow-400'}">📅 ${calNote}</p>` : ""}
           <div class="space-y-3">
-            ${(day.sessions || []).map(s => `
+            ${isBusy
+              ? "<p class='text-gray-500 text-xs'>No study time available</p>"
+              : (day.sessions || []).map(s => `
               <div class="p-3 bg-gray-800 rounded-lg border-l-2" style="border-color:${SUBJECT_COLORS[s.subject] || '#6366f1'}">
                 <div class="flex items-center justify-between mb-1">
                   <p class="text-sm font-medium">${s.subject}</p>
@@ -679,7 +709,8 @@ function renderPlan(data) {
                 <p class="text-xs text-gray-500 mt-1">${s.activity}</p>
               </div>`).join("") || "<p class='text-gray-500 text-xs'>Rest day</p>"}
           </div>
-        </div>`).join("")}
+        </div>`;
+      }).join("")}
     </div>
     ${renderAlgorithm(plan._algorithm)}`;
 }
@@ -788,20 +819,47 @@ async function loadAssessments() {
           <p class="text-sm ${urgency}">${isPast ? "Done" : `${days}d`}</p>
           <p class="text-xs text-gray-500">${date.toLocaleDateString()}</p>
         </div>
+        <button onclick="editAssessment(${a.id})" class="text-gray-500 hover:text-blue-400 text-sm transition px-2" title="Edit">✎</button>
         <button onclick="deleteAssessment(${a.id})" class="text-gray-600 hover:text-red-400 text-lg transition">✕</button>
       </div>`;
     }).join("");
+    window._assessments = assessments;
   } catch (e) {
     el.innerHTML = `<p class="text-red-400 text-sm">Error: ${e.message}</p>`;
   }
 }
 
 function showAssessmentForm() {
+  window._editingAssessmentId = null;
   document.getElementById("assessment-form").classList.remove("hidden");
+  document.getElementById("af-subject").value = "";
+  document.getElementById("af-title").value = "";
+  document.getElementById("af-type").value = "exam";
   document.getElementById("af-date").value = new Date().toISOString().split("T")[0];
+  document.getElementById("af-weight").value = "";
+  document.getElementById("af-notes").value = "";
+  const hdr = document.querySelector("#assessment-form .section-title");
+  if (hdr) hdr.textContent = "New Assessment";
 }
 function hideAssessmentForm() {
+  window._editingAssessmentId = null;
   document.getElementById("assessment-form").classList.add("hidden");
+}
+
+function editAssessment(id) {
+  const a = (window._assessments || []).find(x => x.id === id);
+  if (!a) return;
+  window._editingAssessmentId = id;
+  document.getElementById("assessment-form").classList.remove("hidden");
+  document.getElementById("af-subject").value = a.subject || "";
+  document.getElementById("af-title").value   = a.title || "";
+  document.getElementById("af-type").value    = a.type || "exam";
+  document.getElementById("af-date").value    = (a.date || "").split("T")[0];
+  document.getElementById("af-weight").value  = a.weight ?? "";
+  document.getElementById("af-notes").value   = a.notes || "";
+  const hdr = document.querySelector("#assessment-form .section-title");
+  if (hdr) hdr.textContent = "Edit Assessment";
+  document.getElementById("assessment-form").scrollIntoView({behavior: "smooth", block: "start"});
 }
 
 async function saveAssessment() {
@@ -814,7 +872,12 @@ async function saveAssessment() {
     notes: document.getElementById("af-notes").value,
   };
   if (!payload.subject || !payload.title || !payload.date) { alert("Fill in all required fields."); return; }
-  await api("/api/assessments", "POST", payload);
+  const id = window._editingAssessmentId;
+  if (id) {
+    await api(`/api/assessments/${id}`, "PUT", payload);
+  } else {
+    await api("/api/assessments", "POST", payload);
+  }
   hideAssessmentForm();
   loadAssessments();
 }

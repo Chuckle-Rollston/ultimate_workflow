@@ -1,14 +1,54 @@
 import json
 import math
 from datetime import date, timedelta
+from pathlib import Path
+import yaml
 import aiosqlite
 from .database import get_db_path
+
+_CFG = yaml.safe_load(Path("config.yaml").read_text())
+_ALL_SUBJECTS = [s["name"] for s in _CFG.get("subjects", [])]
+
+# Map planner subject names → tracker storage keys
+SUBJECT_TO_TRACKER = {
+    "Math Ext 1": "ext1",
+    "Math Ext 2": "ext2",
+    "Physics":    "physics",
+    "English":    "english",
+    "Economics":  "economics",
+}
+
+
+async def _tracker_mastery(db, subject_name: str) -> float | None:
+    """Return mean raw score × 10 across all topics in the tracker for this
+    subject, or None if no tracker data exists. This is the user's self-rated
+    'where I'm at now' per the syllabus tracker."""
+    key = SUBJECT_TO_TRACKER.get(subject_name)
+    if not key:
+        return None
+    rows = await db.execute_fetchall(
+        "SELECT data_json FROM tracker_data WHERE subject = ?", (key,)
+    )
+    if not rows:
+        return None
+    try:
+        data = json.loads(rows[0]["data_json"])
+        records = data.get("records") or {}
+        topics = data.get("topics") or []
+        if not topics:
+            return None
+        scores = [float((records.get(t["id"]) or {}).get("score", 0)) for t in topics]
+        return (sum(scores) / len(scores)) * 10  # → 0-100
+    except Exception:
+        return None
 from .ollama_client import generate_study_plan
 from .reminders_push import push_plan_to_reminders
+from .calendar_sync import get_week_availability
+from .notes import push_plan_to_notes
 
-STUDY_WINDOW_MINS = 240       # 3:30pm–7:30pm
-DAILY_STUDY_HOURS = 4.0       # assumed hours/day of study
-HOURS_TO_CLOSE_GAP = 40.0     # calibration: hours needed to fully close a gap from 0→target
+STUDY_WINDOW_MINS = 210       # 3:30pm–7:00pm hard cap (3.5 h)
+DAILY_STUDY_HOURS = 3.5       # assumed hours/day
+HOURS_TO_CLOSE_GAP = 40.0     # calibration constant for log curve
 
 
 def _log_curve_priority(
@@ -99,9 +139,11 @@ async def build_plan() -> dict:
             "SELECT * FROM homework WHERE is_completed = 0 ORDER BY due_date ASC NULLS LAST LIMIT 10"
         )
         goals = await db.execute_fetchall("SELECT * FROM goals ORDER BY subject")
-        papers = await db.execute_fetchall(
-            "SELECT subject, AVG(percentage) as avg FROM papers GROUP BY subject"
-        )
+        tracker_perf: dict[str, float] = {}
+        for subj_name in _ALL_SUBJECTS:
+            m = await _tracker_mastery(db, subj_name)
+            if m is not None:
+                tracker_perf[subj_name] = m
         hours_rows = await db.execute_fetchall(
             "SELECT subject, SUM(duration_mins) / 60.0 as hours FROM study_sessions GROUP BY subject"
         )
@@ -114,7 +156,7 @@ async def build_plan() -> dict:
                HAVING avg_pct < 70 ORDER BY avg_pct ASC LIMIT 15"""
         )
 
-    perf_map = {p["subject"]: float(p["avg"] or 0) for p in papers}
+    perf_map = tracker_perf  # tracker is now the single source of truth
     hours_map = {h["subject"]: float(h["hours"] or 0) for h in hours_rows}
 
     # Find nearest upcoming assessment per subject
@@ -125,6 +167,13 @@ async def build_plan() -> dict:
             nearest_assessment[subj] = dict(a)
 
     topics_map = {g["subject"]: (g["topics"] or "").strip() for g in goals}
+
+    # Fall back to all configured subjects when no goals have been set
+    if not goals:
+        goals = [
+            {"subject": s, "target_mark": 85, "topics": ""}
+            for s in _ALL_SUBJECTS
+        ]
 
     # Run the log-curve priority algorithm for each subject with a goal
     algo_rows = []
@@ -194,22 +243,50 @@ async def build_plan() -> dict:
         for t in topic_rows:
             context_parts.append(f"  - {t['subject']} / {t['topic']}: {t['avg_pct']}% ({t['attempts']} questions)")
 
+    # ── Calendar availability ─────────────────────────────────────────
+    availability = get_week_availability()
+
     # ── Build schedule skeleton algorithmically ──────────────────────
     # Python decides subjects + minutes. AI only writes topic + activity text.
     days_of_week = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     skeleton_days = []
-    for day in days_of_week:
+    for offset in range(7):
+        day_date = today + timedelta(days=offset + 1)
+        day_str  = day_date.isoformat()
+        day_name = days_of_week[day_date.weekday()]
+        cal_info = availability.get(day_str, {"available_mins": STUDY_WINDOW_MINS, "free_windows": [], "blocked": []})
+        avail    = cal_info["available_mins"]
+
         sessions = []
-        for a in allocs:
-            if a["mins"] >= 20:
+        if avail >= 20:
+            scale = avail / STUDY_WINDOW_MINS
+            for a in allocs:
+                scaled = max(15, int(a["mins"] * scale))
                 sessions.append({
-                    "subject": a["subject"],
-                    "duration_mins": a["mins"],
-                    "topic": "",
-                    "activity": "",
-                    "reason": "",
+                    "subject":       a["subject"],
+                    "duration_mins": scaled,
+                    "topic":         "",
+                    "activity":      "",
+                    "reason":        "",
+                    "date":          day_str,
                 })
-        skeleton_days.append({"day": day, "sessions": sessions})
+
+        cal_note = ""
+        if cal_info["blocked"]:
+            names = ", ".join(b["title"] for b in cal_info["blocked"])
+            cal_note = f"blocked: {names}"
+        if avail < STUDY_WINDOW_MINS:
+            note_avail = f"{avail}min available"
+            cal_note = f"{cal_note}, {note_avail}".strip(", ") if cal_note else note_avail
+
+        skeleton_days.append({
+            "day":            day_name,
+            "date":           day_str,
+            "available_mins": avail,
+            "free_windows":   cal_info.get("free_windows", []),
+            "sessions":       sessions,
+            "calendar_note":  cal_note,
+        })
 
     # Build per-subject context for the AI
     subject_notes = []
@@ -257,6 +334,17 @@ async def build_plan() -> dict:
 
     plan["_reminders"] = reminders_result
     plan["_algorithm"] = allocs
+
+    # Push to Apple Notes (non-blocking)
+    notes_result = {"ok": False, "message": "skipped"}
+    if isinstance(plan, dict) and "days" in plan:
+        try:
+            ok = push_plan_to_notes(plan)
+            notes_result = {"ok": ok, "message": "Pushed to Notes" if ok else "Notes push failed"}
+        except Exception as e:
+            notes_result = {"ok": False, "message": str(e)}
+    plan["_notes"] = notes_result
+
     return plan
 
 
