@@ -1,0 +1,25 @@
+{
+  "models": [
+    {
+      "title": "Grok 4.3",
+      "provider": "openai",
+      "model": "grok-4.3",
+      "apiKey": "$XAI_API_KEY",
+      "apiBase": "https://api.x.ai/v1"
+    },
+    {
+      "title": "Grok Fast (Cheap)",
+      "provider": "openai",
+      "model": "grok-4-1-fast-reasoning",
+      "apiKey": "$XAI_API_KEY",
+      "apiBase": "https://api.x.ai/v1"
+    }
+  ],
+  "tabAutocompleteModel": {
+    "title": "Grok Fast",
+    "provider": "openai",
+    "model": "grok-4-1-fast-reasoning",
+    "apiKey": "$XAI_API_KEY",
+    "apiBase": "https://api.x.ai/v1"
+  }
+}

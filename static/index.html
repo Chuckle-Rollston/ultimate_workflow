@@ -227,6 +227,19 @@
           <div id="timer-stats" class="grid grid-cols-2 md:grid-cols-5 gap-4"></div>
         </div>
 
+        <!-- Cumulative study time graph -->
+        <div class="card lg:col-span-2" style="border-radius:0">
+          <h3 class="section-title">Cumulative Study Time</h3>
+          <div id="cumulative-chart" class="overflow-x-auto"></div>
+        </div>
+
+        <!-- Average session length by start time -->
+        <div class="card lg:col-span-2" style="border-radius:0">
+          <h3 class="section-title">Average Session Length vs Start Time</h3>
+          <div id="avgtime-chart" class="overflow-x-auto"></div>
+          <div id="avgtime-detail" class="mt-4"></div>
+        </div>
+
         <!-- History -->
         <div class="card lg:col-span-2">
           <div class="flex items-center justify-between mb-4">
@@ -254,11 +267,47 @@
         <button onclick="loadTracker('english')"   class="tracker-tab btn-secondary text-xs" data-tracker="english">English</button>
         <button onclick="loadTracker('economics')" class="tracker-tab btn-secondary text-xs" data-tracker="economics">Economics</button>
       </div>
-      <iframe id="tracker-frame" src="/static/loggers/ext1.html"
+      <iframe id="tracker-frame" src="/static/loggers/ext1.html?v=2026-05-06-4"
               style="width:100%;height:calc(100vh - 200px);border:1px solid #1f2937;border-radius:8px;background:#1c1c1e"></iframe>
     </div>
 
   </main>
+
+  <!-- Edit Session Modal -->
+  <div id="edit-session-modal" class="fixed inset-0 bg-black/70 hidden z-50 flex items-center justify-center p-4">
+    <div class="card w-full max-w-md">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-bold text-lg">Edit Session</h3>
+        <button onclick="closeEditModal()" class="text-gray-400 hover:text-white">✕</button>
+      </div>
+      <input type="hidden" id="edit-session-id" />
+      <div class="space-y-3">
+        <div>
+          <label class="label">Subject</label>
+          <select id="edit-subject" class="select-input w-full"></select>
+        </div>
+        <div>
+          <label class="label">Topic <span class="text-gray-600">(optional)</span></label>
+          <input id="edit-topic" type="text" class="text-input w-full" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="label">Duration (mins)</label>
+            <input id="edit-duration" type="number" min="0" step="0.1" class="text-input w-full" />
+          </div>
+          <div>
+            <label class="label">Date &amp; Time</label>
+            <input id="edit-datetime" type="datetime-local" class="text-input w-full" />
+          </div>
+        </div>
+        <div>
+          <label class="label">Notes <span class="text-gray-600">(optional)</span></label>
+          <input id="edit-notes" type="text" class="text-input w-full" />
+        </div>
+        <button onclick="saveEditSession()" class="btn-primary w-full">Save Changes</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Note Detail Modal -->
   <div id="note-modal" class="fixed inset-0 bg-black/70 hidden z-50 flex items-center justify-center p-4">
@@ -289,6 +338,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

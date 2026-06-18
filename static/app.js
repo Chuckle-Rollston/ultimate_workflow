@@ -29,7 +29,7 @@ async function loadConfig() {
 function populateSubjectSelects() {
   const selects = [
     "notes-subject-filter", "analysis-subject", "af-subject",
-    "timer-subject", "log-subject", "history-subject-filter",
+    "timer-subject", "log-subject", "history-subject-filter", "edit-subject",
   ];
   selects.forEach(id => {
     const el = document.getElementById(id);
@@ -63,11 +63,14 @@ function showView(name) {
   loaders[name]?.();
 }
 
+const TRACKER_LOGGER_VERSION = "2026-05-06-4";
+
 function loadTracker(name) {
   window._currentTracker = name;
   const frame = document.getElementById("tracker-frame");
-  if (frame && frame.getAttribute("src") !== `/static/loggers/${name}.html`) {
-    frame.src = `/static/loggers/${name}.html`;
+  const desiredSrc = `/static/loggers/${name}.html?v=${TRACKER_LOGGER_VERSION}`;
+  if (frame && frame.getAttribute("src") !== desiredSrc) {
+    frame.src = desiredSrc;
   }
   document.querySelectorAll(".tracker-tab").forEach(b => {
     const active = b.dataset.tracker === name;
@@ -957,7 +960,7 @@ let _activeSessionId = null;
 let _timerStart = null;
 
 async function loadTimerView() {
-  await Promise.all([checkActiveSession(), loadTimerStats(), loadSessionHistory()]);
+  await Promise.all([checkActiveSession(), loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
   // pre-fill log datetime to now
   const now = new Date();
   now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
@@ -1033,7 +1036,7 @@ async function stopTimer() {
     _activeSessionId = null;
     _timerStart = null;
     setTimerRunning(false);
-    await Promise.all([loadTimerStats(), loadSessionHistory()]);
+    await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
     const msg = h > 0 ? `${h}h ${m}min saved!` : `${Math.round(mins)}min saved!`;
     showToast(msg);
   } catch (e) {
@@ -1073,7 +1076,7 @@ async function logSession() {
     document.getElementById("log-duration").value = "";
     document.getElementById("log-topic").value = "";
     document.getElementById("log-notes").value = "";
-    await Promise.all([loadTimerStats(), loadSessionHistory()]);
+    await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
     showToast("Session logged!");
   } catch (e) {
     alert(`Error: ${e.message}`);
@@ -1105,12 +1108,14 @@ async function loadSessionHistory() {
   const el = document.getElementById("session-history");
   const subject = document.getElementById("history-subject-filter")?.value || "";
   try {
-    const url = subject ? `/api/sessions?subject=${encodeURIComponent(subject)}` : "/api/sessions";
+    const url = subject ? `/api/sessions?subject=${encodeURIComponent(subject)}&limit=100000` : "/api/sessions?limit=100000";
     const sessions = await api(url);
     if (!sessions.length) {
       el.innerHTML = `<p class="text-gray-500 text-sm">No sessions logged yet.</p>`;
       return;
     }
+    _editSessions = {};
+    sessions.forEach(s => { _editSessions[s.id] = s; });
     el.innerHTML = sessions.map(s => {
       const color = SUBJECT_COLORS[s.subject] || "#6366f1";
       const mins = s.duration_mins || 0;
@@ -1136,7 +1141,8 @@ async function loadSessionHistory() {
           <p class="text-sm font-mono font-medium">${duration}</p>
           <p class="text-xs text-gray-500">${date}</p>
         </div>
-        <button onclick="deleteSession(${s.id})" class="text-gray-600 hover:text-red-400 transition text-lg shrink-0">✕</button>
+        <button onclick="openEditSession(${s.id})" class="text-gray-600 hover:text-indigo-400 transition text-base shrink-0" title="Edit">✎</button>
+        <button onclick="deleteSession(${s.id})" class="text-gray-600 hover:text-red-400 transition text-lg shrink-0" title="Delete">✕</button>
       </div>`;
     }).join("");
   } catch {}
@@ -1145,7 +1151,271 @@ async function loadSessionHistory() {
 async function deleteSession(id) {
   if (!confirm("Delete this session?")) return;
   await api(`/api/sessions/${id}`, "DELETE");
-  await Promise.all([loadTimerStats(), loadSessionHistory()]);
+  await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
+}
+
+// ── Edit session ──────────────────────────────────────────────────
+let _editSessions = {};
+
+function openEditSession(id) {
+  const s = _editSessions[id];
+  if (!s) return;
+  const sel = document.getElementById("edit-subject");
+  // Ensure the session's own subject is an option (legacy subjects may not be in config)
+  if (s.subject && ![...sel.options].some(o => o.value === s.subject)) {
+    const opt = document.createElement("option");
+    opt.value = s.subject;
+    opt.textContent = s.subject;
+    sel.appendChild(opt);
+  }
+  document.getElementById("edit-session-id").value = id;
+  sel.value = s.subject;
+  document.getElementById("edit-topic").value = s.topic || "";
+  document.getElementById("edit-duration").value = s.duration_mins || 0;
+  if (s.started_at) {
+    const d = new Date(s.started_at);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    document.getElementById("edit-datetime").value = d.toISOString().slice(0, 16);
+  } else {
+    document.getElementById("edit-datetime").value = "";
+  }
+  document.getElementById("edit-notes").value = s.notes || "";
+  document.getElementById("edit-session-modal").classList.remove("hidden");
+}
+
+function closeEditModal() {
+  document.getElementById("edit-session-modal").classList.add("hidden");
+}
+
+async function saveEditSession() {
+  const id = document.getElementById("edit-session-id").value;
+  const subject = document.getElementById("edit-subject").value;
+  const topic = document.getElementById("edit-topic").value.trim();
+  const duration_mins = parseFloat(document.getElementById("edit-duration").value);
+  const dtVal = document.getElementById("edit-datetime").value;
+  const notes = document.getElementById("edit-notes").value.trim();
+  if (!subject || !dtVal || !duration_mins || duration_mins <= 0) {
+    alert("Fill in subject, a valid date/time, and duration.");
+    return;
+  }
+  try {
+    await api(`/api/sessions/${id}`, "PUT", {
+      subject, topic, duration_mins,
+      started_at: new Date(dtVal).toISOString(),
+      notes,
+    });
+    closeEditModal();
+    await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
+    showToast("Session updated");
+  } catch (e) {
+    alert(`Error: ${e.message}`);
+  }
+}
+
+// ── Study charts (matplotlib-style, hand-drawn SVG) ───────────────
+function _esc(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function _niceNum(range, round) {
+  range = range || 1;
+  const exp = Math.floor(Math.log10(range));
+  const f = range / Math.pow(10, exp);
+  let nf;
+  if (round) nf = f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10;
+  else nf = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10;
+  return nf * Math.pow(10, exp);
+}
+
+function _niceTicks(min, max, n) {
+  n = n || 6;
+  if (max <= min) max = min + 1;
+  const step = _niceNum(_niceNum(max - min, false) / (n - 1), true);
+  const lo = Math.floor(min / step) * step;
+  const hi = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step * 0.5; v += step) ticks.push(+v.toFixed(6));
+  return { ticks, lo, hi, step };
+}
+
+function _fmtNum(v) {
+  return Math.abs(v) >= 100 ? Math.round(v).toString() : (+v.toFixed(1)).toString();
+}
+
+// series: [{ name, color, points:[{x,y}], lw, dash }]
+function lineChartSVG(opts) {
+  const W = 840, H = 420, m = { l: 64, r: 150, t: 18, b: 56 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const series = (opts.series || []).filter(s => s.points && s.points.length);
+  const xs = [], ys = [];
+  series.forEach(s => s.points.forEach(p => { xs.push(p.x); ys.push(p.y); }));
+  if (!xs.length) return `<p class="text-gray-500 text-sm">No data yet.</p>`;
+  const xMin = Math.min(...xs), xMax = Math.max(...xs);
+  const yT = _niceTicks(0, Math.max(...ys), 6);
+  const sx = x => m.l + (xMax === xMin ? pw / 2 : (x - xMin) / (xMax - xMin) * pw);
+  const sy = y => m.t + ph - (y / yT.hi) * ph;
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
+  // y grid + ticks
+  yT.ticks.forEach(t => {
+    const y = sy(t);
+    g += `<line x1="${m.l}" y1="${y}" x2="${m.l + pw}" y2="${y}" stroke="#e6e6e6" stroke-width="1"/>`;
+    g += `<line x1="${m.l - 4}" y1="${y}" x2="${m.l}" y2="${y}" stroke="#333" stroke-width="1"/>`;
+    g += `<text x="${m.l - 8}" y="${y + 3.5}" text-anchor="end" font-size="11" fill="#333">${_fmtNum(t)}</text>`;
+  });
+  // x grid + ticks (6 evenly spaced)
+  const nxt = 6;
+  for (let i = 0; i < nxt; i++) {
+    const xv = xMin + (xMax - xMin) * i / (nxt - 1);
+    const x = sx(xv);
+    g += `<line x1="${x}" y1="${m.t}" x2="${x}" y2="${m.t + ph}" stroke="#f0f0f0" stroke-width="1"/>`;
+    g += `<line x1="${x}" y1="${m.t + ph}" x2="${x}" y2="${m.t + ph + 4}" stroke="#333" stroke-width="1"/>`;
+    const lbl = opts.xfmt ? opts.xfmt(xv) : _fmtNum(xv);
+    g += `<text x="${x}" y="${m.t + ph + 18}" text-anchor="middle" font-size="11" fill="#333">${_esc(lbl)}</text>`;
+  }
+  // frame (spines)
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
+  // axis labels
+  if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
+  if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
+  // data lines
+  series.forEach(s => {
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)} ${sy(p.y).toFixed(1)}`).join(" ");
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.lw || 1.8}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
+  });
+  // legend
+  let ly = m.t + 8;
+  series.forEach(s => {
+    const lx = m.l + pw + 16;
+    g += `<line x1="${lx}" y1="${ly}" x2="${lx + 20}" y2="${ly}" stroke="${s.color}" stroke-width="${s.lw || 1.8}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
+    g += `<text x="${lx + 26}" y="${ly + 3.5}" font-size="11" fill="#222">${_esc(s.name)}</text>`;
+    ly += 18;
+  });
+  return g + "</svg>";
+}
+
+// bars: [{ label, value }]
+function barChartSVG(opts) {
+  const W = 840, H = 380, m = { l: 64, r: 24, t: 18, b: 56 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const bars = opts.bars || [];
+  if (!bars.length) return `<p class="text-gray-500 text-sm">No data yet.</p>`;
+  const yT = _niceTicks(0, Math.max(...bars.map(b => b.value)), 6);
+  const sy = y => m.t + ph - (y / yT.hi) * ph;
+  const bw = pw / bars.length;
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
+  yT.ticks.forEach(t => {
+    const y = sy(t);
+    g += `<line x1="${m.l}" y1="${y}" x2="${m.l + pw}" y2="${y}" stroke="#e6e6e6" stroke-width="1"/>`;
+    g += `<line x1="${m.l - 4}" y1="${y}" x2="${m.l}" y2="${y}" stroke="#333" stroke-width="1"/>`;
+    g += `<text x="${m.l - 8}" y="${y + 3.5}" text-anchor="end" font-size="11" fill="#333">${_fmtNum(t)}</text>`;
+  });
+  const skip = Math.ceil(bars.length / 14); // avoid crowded x labels
+  bars.forEach((b, i) => {
+    const x = m.l + i * bw + bw * 0.15, w = bw * 0.7, y = sy(b.value);
+    const click = opts.barClick != null && b.key != null
+      ? ` onclick="${opts.barClick}(${b.key})" style="cursor:pointer"` : "";
+    g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.color || "#6366f1"}" stroke="#333" stroke-width="0.6"${click}/>`;
+    // full-height transparent hit target for easier clicking
+    if (click) g += `<rect x="${(m.l + i * bw).toFixed(1)}" y="${m.t}" width="${bw.toFixed(1)}" height="${ph}" fill="transparent"${click}/>`;
+    if (i % skip === 0) g += `<text x="${(x + w / 2).toFixed(1)}" y="${m.t + ph + 16}" text-anchor="middle" font-size="10" fill="#333">${_esc(b.label)}</text>`;
+  });
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
+  if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
+  if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
+  return g + "</svg>";
+}
+
+let _chartSessions = [];
+
+function showSessionsAtHour(hour) {
+  const el = document.getElementById("avgtime-detail");
+  if (!el) return;
+  const matches = _chartSessions
+    .filter(s => new Date(s.started_at).getHours() === hour)
+    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  const hh = `${String(hour).padStart(2, "0")}:00`;
+  if (!matches.length) {
+    el.innerHTML = `<p class="text-gray-500 text-sm">No sessions started in the ${hh} hour.</p>`;
+    return;
+  }
+  const avg = (matches.reduce((t, s) => t + s.duration_mins, 0) / matches.length / 60).toFixed(2);
+  const rows = matches.map(s => {
+    const color = SUBJECT_COLORS[s.subject] || "#6366f1";
+    const d = new Date(s.started_at);
+    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const date = d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    const mins = s.duration_mins || 0;
+    const dur = mins >= 60 ? `${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m` : `${Math.round(mins)}m`;
+    return `<div class="flex items-center gap-3 p-2 bg-gray-800 rounded-lg">
+      <div class="w-1.5 h-6 rounded-full shrink-0" style="background:${color}"></div>
+      <span class="text-sm font-mono w-16 shrink-0">${time}</span>
+      <span class="text-sm flex-1 min-w-0 truncate">${_esc(s.subject)}${s.topic ? ` <span class="text-gray-500">· ${_esc(s.topic)}</span>` : ""}</span>
+      <span class="text-xs text-gray-500 shrink-0">${date}</span>
+      <span class="text-sm font-mono shrink-0">${dur}</span>
+    </div>`;
+  }).join("");
+  el.innerHTML = `<div class="flex items-center justify-between mb-2">
+      <h4 class="text-sm font-semibold">Sessions starting in the ${hh} hour · ${matches.length} session${matches.length === 1 ? "" : "s"} · avg ${avg}h</h4>
+      <button onclick="document.getElementById('avgtime-detail').innerHTML=''" class="text-gray-500 hover:text-white text-xs">clear ✕</button>
+    </div>
+    <div class="space-y-1.5 max-h-80 overflow-y-auto">${rows}</div>`;
+}
+
+async function loadStudyCharts() {
+  const cumHost = document.getElementById("cumulative-chart");
+  const avgHost = document.getElementById("avgtime-chart");
+  if (!cumHost || !avgHost) return;
+  try {
+    const sessions = (await api("/api/sessions?limit=100000"))
+      .filter(s => s.ended_at && s.duration_mins > 0 && s.started_at)
+      .sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+    _chartSessions = sessions;
+    const detail = document.getElementById("avgtime-detail");
+    if (detail) detail.innerHTML = "";
+    if (!sessions.length) {
+      cumHost.innerHTML = `<p class="text-gray-500 text-sm">No sessions yet.</p>`;
+      avgHost.innerHTML = "";
+      return;
+    }
+    // Cumulative hours over time, per subject + total
+    const bySubject = {};
+    const totalPts = [];
+    let total = 0;
+    sessions.forEach(s => {
+      const x = new Date(s.started_at).getTime();
+      const hrs = s.duration_mins / 60;
+      (bySubject[s.subject] = bySubject[s.subject] || { run: 0, points: [] });
+      bySubject[s.subject].run += hrs;
+      bySubject[s.subject].points.push({ x, y: bySubject[s.subject].run });
+      total += hrs;
+      totalPts.push({ x, y: total });
+    });
+    const series = Object.keys(bySubject).sort().map(subj => ({
+      name: subj, color: SUBJECT_COLORS[subj] || "#9ca3af", lw: 1.6, points: bySubject[subj].points,
+    }));
+    series.push({ name: "Total", color: "#111111", lw: 2.4, dash: "6 3", points: totalPts });
+    const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+    cumHost.innerHTML = lineChartSVG({ series, yLabel: "Cumulative hours", xLabel: "Date", xfmt });
+
+    // Average session length grouped by start hour of day
+    const buckets = {};
+    sessions.forEach(s => {
+      const h = new Date(s.started_at).getHours();
+      (buckets[h] = buckets[h] || { sum: 0, n: 0 });
+      buckets[h].sum += s.duration_mins / 60;
+      buckets[h].n += 1;
+    });
+    const bars = Object.keys(buckets).map(Number).sort((a, b) => a - b).map(h => ({
+      key: h,
+      label: `${String(h).padStart(2, "0")}:00`,
+      value: +(buckets[h].sum / buckets[h].n).toFixed(2),
+    }));
+    avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#6366f1", barClick: "showSessionsAtHour" });
+  } catch (e) {
+    cumHost.innerHTML = `<p class="text-gray-500 text-sm">Could not load charts.</p>`;
+  }
 }
 
 async function importCsv() {
@@ -1155,7 +1425,7 @@ async function importCsv() {
   try {
     const res = await api("/api/sessions/import-csv", "POST");
     if (res.error) { alert(`Error: ${res.error}`); return; }
-    await Promise.all([loadTimerStats(), loadSessionHistory()]);
+    await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
     showToast(`Imported ${res.added} sessions (${res.skipped} already existed)`);
   } catch (e) {
     alert(`Error: ${e.message}`);

@@ -547,6 +547,13 @@ class SessionLog(BaseModel):
     started_at: str = ""
     notes: str = ""
 
+class SessionEdit(BaseModel):
+    subject: str
+    topic: str = ""
+    duration_mins: float
+    started_at: str
+    notes: str = ""
+
 
 @app.get("/api/sessions")
 async def list_sessions(subject: str | None = None, limit: int = 50):
@@ -632,6 +639,26 @@ async def log_session(s: SessionLog):
         await db.commit()
     append_to_csv(s.subject, started, s.duration_mins)
     return {"session_id": cur.lastrowid}
+
+
+@app.put("/api/sessions/{session_id}")
+async def update_session(session_id: int, s: SessionEdit):
+    from datetime import timedelta
+    try:
+        started_dt = datetime.fromisoformat(s.started_at)
+        started = started_dt.isoformat()
+        ended = (started_dt + timedelta(minutes=s.duration_mins)).isoformat()
+    except Exception:
+        raise HTTPException(400, "Invalid started_at")
+    async with aiosqlite.connect(get_db_path()) as db:
+        cur = await db.execute(
+            "UPDATE study_sessions SET subject=?, topic=?, started_at=?, ended_at=?, duration_mins=?, notes=? WHERE id=?",
+            (s.subject, s.topic, started, ended, round(s.duration_mins, 2), s.notes, session_id)
+        )
+        await db.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Session not found")
+    return {"ok": True}
 
 
 @app.delete("/api/sessions/{session_id}")

@@ -1,0 +1,9 @@
+
+CLAUDE -- IMPORTANT ANNOUNCEMENT. DO NOT IMPLEMENT THESE IDEAS. THESE ARE FOR ME
+
+should just work in the background, look at notes, add stuff to reminders / calendar. 
+
+mistakes log should auto update in notes, and the program should keep a copy of the mistakes, then incorperate the mistake practice into the study planner. 
+
+goals should be avaliable in notes, broken down into small subcatagories as tick boxes. when one gets finished then it will tick itself off. 
+
