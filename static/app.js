@@ -9,7 +9,7 @@ const SUBJECT_COLORS = {
   "Math Ext 2": "#8b5cf6",
   "Physics": "#06b6d4",
   "Economics": "#10b981",
-  "English Standard": "#f59e0b",
+  "English": "#f59e0b",
 };
 
 // ── Init ──────────────────────────────────────────────────────────
@@ -1070,7 +1070,7 @@ async function logSession() {
   try {
     await api("/api/sessions/log", "POST", {
       subject, topic, duration_mins: duration,
-      started_at: datetime ? new Date(datetime).toISOString() : "",
+      started_at: datetime ? datetime + ":00+00:00" : "",
       notes,
     });
     document.getElementById("log-duration").value = "";
@@ -1123,7 +1123,7 @@ async function loadSessionHistory() {
       const m = Math.round(mins % 60);
       const duration = h > 0 ? `${h}h ${m}m` : `${m}m`;
       const date = s.started_at ? new Date(s.started_at).toLocaleString([], {
-        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"
+        month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC"
       }) : "";
       const isManual = s.is_manual ? `<span class="text-xs text-gray-600 ml-1">manual</span>` : "";
       const isActive = !s.ended_at ? `<span class="text-xs text-green-400 font-medium">live</span>` : "";
@@ -1158,7 +1158,7 @@ async function deleteSession(id) {
 let _editSessions = {};
 
 function openEditSession(id) {
-  const s = _editSessions[id];
+  const s = _editSessions[id] || _chartSessions.find(x => x.id === id);
   if (!s) return;
   const sel = document.getElementById("edit-subject");
   // Ensure the session's own subject is an option (legacy subjects may not be in config)
@@ -1173,9 +1173,8 @@ function openEditSession(id) {
   document.getElementById("edit-topic").value = s.topic || "";
   document.getElementById("edit-duration").value = s.duration_mins || 0;
   if (s.started_at) {
-    const d = new Date(s.started_at);
-    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-    document.getElementById("edit-datetime").value = d.toISOString().slice(0, 16);
+    // show the stored wall-clock time (CSV convention: times are UTC-tagged wall-clock)
+    document.getElementById("edit-datetime").value = new Date(s.started_at).toISOString().slice(0, 16);
   } else {
     document.getElementById("edit-datetime").value = "";
   }
@@ -1201,7 +1200,7 @@ async function saveEditSession() {
   try {
     await api(`/api/sessions/${id}`, "PUT", {
       subject, topic, duration_mins,
-      started_at: new Date(dtVal).toISOString(),
+      started_at: dtVal + ":00+00:00",
       notes,
     });
     closeEditModal();
@@ -1314,7 +1313,7 @@ function barChartSVG(opts) {
   const skip = Math.ceil(bars.length / 14); // avoid crowded x labels
   bars.forEach((b, i) => {
     const x = m.l + i * bw + bw * 0.15, w = bw * 0.7, y = sy(b.value);
-    const click = opts.barClick != null && b.key != null
+    const click = opts.barClick != null && b.key != null && b.value > 0
       ? ` onclick="${opts.barClick}(${b.key})" style="cursor:pointer"` : "";
     g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.color || "#6366f1"}" stroke="#333" stroke-width="0.6"${click}/>`;
     // full-height transparent hit target for easier clicking
@@ -1333,7 +1332,7 @@ function showSessionsAtHour(hour) {
   const el = document.getElementById("avgtime-detail");
   if (!el) return;
   const matches = _chartSessions
-    .filter(s => new Date(s.started_at).getHours() === hour)
+    .filter(s => new Date(s.started_at).getUTCHours() === hour)
     .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
   const hh = `${String(hour).padStart(2, "0")}:00`;
   if (!matches.length) {
@@ -1344,8 +1343,8 @@ function showSessionsAtHour(hour) {
   const rows = matches.map(s => {
     const color = SUBJECT_COLORS[s.subject] || "#6366f1";
     const d = new Date(s.started_at);
-    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const date = d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    const time = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
+    const date = d.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
     const mins = s.duration_mins || 0;
     const dur = mins >= 60 ? `${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m` : `${Math.round(mins)}m`;
     return `<div class="flex items-center gap-3 p-2 bg-gray-800 rounded-lg">
@@ -1354,6 +1353,7 @@ function showSessionsAtHour(hour) {
       <span class="text-sm flex-1 min-w-0 truncate">${_esc(s.subject)}${s.topic ? ` <span class="text-gray-500">· ${_esc(s.topic)}</span>` : ""}</span>
       <span class="text-xs text-gray-500 shrink-0">${date}</span>
       <span class="text-sm font-mono shrink-0">${dur}</span>
+      <button onclick="openEditSession(${s.id})" class="text-gray-600 hover:text-indigo-400 transition text-base shrink-0" title="Edit">✎</button>
     </div>`;
   }).join("");
   el.innerHTML = `<div class="flex items-center justify-between mb-2">
@@ -1361,6 +1361,62 @@ function showSessionsAtHour(hour) {
       <button onclick="document.getElementById('avgtime-detail').innerHTML=''" class="text-gray-500 hover:text-white text-xs">clear ✕</button>
     </div>
     <div class="space-y-1.5 max-h-80 overflow-y-auto">${rows}</div>`;
+}
+
+// bars: [{ x, value }] (time-positioned)  series: [{ name, color, points:[{x,y}], lw, dash }]
+function barLineChartSVG(opts) {
+  const W = 840, H = 420, m = { l: 64, r: 150, t: 18, b: 56 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const bars = opts.bars || [];
+  const series = (opts.series || []).filter(s => s.points && s.points.length);
+  const xs = [], ys = [0];
+  bars.forEach(b => { xs.push(b.x); ys.push(b.value); });
+  series.forEach(s => s.points.forEach(p => { xs.push(p.x); ys.push(p.y); }));
+  if (!xs.length) return `<p class="text-gray-500 text-sm">No data yet.</p>`;
+  const xMin = Math.min(...xs), xMax = Math.max(...xs);
+  const yT = _niceTicks(0, Math.max(...ys), 6);
+  const sx = x => m.l + (xMax === xMin ? pw / 2 : (x - xMin) / (xMax - xMin) * pw);
+  const sy = y => m.t + ph - (y / yT.hi) * ph;
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
+  yT.ticks.forEach(t => {
+    const y = sy(t);
+    g += `<line x1="${m.l}" y1="${y}" x2="${m.l + pw}" y2="${y}" stroke="#e6e6e6" stroke-width="1"/>`;
+    g += `<line x1="${m.l - 4}" y1="${y}" x2="${m.l}" y2="${y}" stroke="#333" stroke-width="1"/>`;
+    g += `<text x="${m.l - 8}" y="${y + 3.5}" text-anchor="end" font-size="11" fill="#333">${_fmtNum(t)}</text>`;
+  });
+  for (let i = 0; i < 6; i++) {
+    const xv = xMin + (xMax - xMin) * i / 5, x = sx(xv);
+    g += `<line x1="${x}" y1="${m.t}" x2="${x}" y2="${m.t + ph}" stroke="#f0f0f0" stroke-width="1"/>`;
+    g += `<line x1="${x}" y1="${m.t + ph}" x2="${x}" y2="${m.t + ph + 4}" stroke="#333" stroke-width="1"/>`;
+    const lbl = opts.xfmt ? opts.xfmt(xv) : _fmtNum(xv);
+    g += `<text x="${x}" y="${m.t + ph + 18}" text-anchor="middle" font-size="11" fill="#333">${_esc(lbl)}</text>`;
+  }
+  const span = bars.length > 1 ? pw / (bars.length - 1) : pw;
+  const bw = Math.max(1, span * 0.8);
+  bars.forEach(b => {
+    if (b.value <= 0) return;
+    const x = sx(b.x), y = sy(b.value);
+    g += `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.barColor || "#cbd5e1"}" stroke="#94a3b8" stroke-width="0.3"/>`;
+  });
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
+  if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
+  if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
+  series.forEach(s => {
+    const d = s.points.map((p, i) => `${i ? "L" : "M"}${sx(p.x).toFixed(1)} ${sy(p.y).toFixed(1)}`).join(" ");
+    g += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.lw || 1.8}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
+  });
+  let ly = m.t + 8;
+  const lx = m.l + pw + 16;
+  g += `<rect x="${lx}" y="${ly - 7}" width="14" height="11" fill="${opts.barColor || "#cbd5e1"}" stroke="#94a3b8" stroke-width="0.5"/>`;
+  g += `<text x="${lx + 20}" y="${ly + 3}" font-size="11" fill="#222">${_esc(opts.barLabel || "Daily")}</text>`;
+  ly += 18;
+  series.forEach(s => {
+    g += `<line x1="${lx}" y1="${ly}" x2="${lx + 20}" y2="${ly}" stroke="${s.color}" stroke-width="${s.lw || 1.8}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
+    g += `<text x="${lx + 26}" y="${ly + 3.5}" font-size="11" fill="#222">${_esc(s.name)}</text>`;
+    ly += 18;
+  });
+  return g + "</svg>";
 }
 
 async function loadStudyCharts() {
@@ -1396,23 +1452,68 @@ async function loadStudyCharts() {
       name: subj, color: SUBJECT_COLORS[subj] || "#9ca3af", lw: 1.6, points: bySubject[subj].points,
     }));
     series.push({ name: "Total", color: "#111111", lw: 2.4, dash: "6 3", points: totalPts });
-    const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
+    const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
     cumHost.innerHTML = lineChartSVG({ series, yLabel: "Cumulative hours", xLabel: "Date", xfmt });
 
     // Average session length grouped by start hour of day
     const buckets = {};
     sessions.forEach(s => {
-      const h = new Date(s.started_at).getHours();
+      const h = new Date(s.started_at).getUTCHours();
       (buckets[h] = buckets[h] || { sum: 0, n: 0 });
       buckets[h].sum += s.duration_mins / 60;
       buckets[h].n += 1;
     });
-    const bars = Object.keys(buckets).map(Number).sort((a, b) => a - b).map(h => ({
-      key: h,
-      label: `${String(h).padStart(2, "0")}:00`,
-      value: +(buckets[h].sum / buckets[h].n).toFixed(2),
-    }));
+    const presentHours = Object.keys(buckets).map(Number);
+    const hMin = Math.min(...presentHours), hMax = Math.max(...presentHours);
+    const bars = [];
+    for (let h = hMin; h <= hMax; h++) {
+      bars.push({
+        key: h,
+        label: `${String(h).padStart(2, "0")}:00`,
+        value: buckets[h] ? +(buckets[h].sum / buckets[h].n).toFixed(2) : 0,
+      });
+    }
     avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#6366f1", barClick: "showSessionsAtHour" });
+
+    // Time studied per day (bars) + 7/30-day moving averages + cumulative average
+    const dailyHost = document.getElementById("daily-chart");
+    if (dailyHost) {
+      const DAY = 86400000;
+      const dayKey = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+      const totals = {};
+      sessions.forEach(s => {
+        const k = dayKey(new Date(s.started_at).getTime());
+        totals[k] = (totals[k] || 0) + s.duration_mins / 60;
+      });
+      const firstDay = dayKey(new Date(sessions[0].started_at).getTime());
+      const lastDay = dayKey(new Date(sessions[sessions.length - 1].started_at).getTime());
+      const days = [];
+      for (let t = firstDay; t <= lastDay; t += DAY) days.push({ x: t, total: +(totals[t] || 0).toFixed(3) });
+      const trailingAvg = (i, w) => {
+        let sum = 0, n = 0;
+        for (let j = Math.max(0, i - w + 1); j <= i; j++) { sum += days[j].total; n++; }
+        return sum / n;
+      };
+      let cum = 0;
+      const ma7 = [], ma30 = [], cumAvg = [];
+      days.forEach((d, i) => {
+        cum += d.total;
+        ma7.push({ x: d.x, y: trailingAvg(i, 7) });
+        ma30.push({ x: d.x, y: trailingAvg(i, 30) });
+        cumAvg.push({ x: d.x, y: cum / (i + 1) });
+      });
+      const xfmtDay = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+      dailyHost.innerHTML = barLineChartSVG({
+        bars: days.map(d => ({ x: d.x, value: d.total })),
+        barColor: "#cbd5e1", barLabel: "Daily hours",
+        series: [
+          { name: "7-day avg", color: "#2563eb", lw: 1.8, points: ma7 },
+          { name: "30-day avg", color: "#ea580c", lw: 1.8, points: ma30 },
+          { name: "Cumulative avg", color: "#111111", lw: 2, dash: "6 3", points: cumAvg },
+        ],
+        yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay,
+      });
+    }
   } catch (e) {
     cumHost.innerHTML = `<p class="text-gray-500 text-sm">Could not load charts.</p>`;
   }
