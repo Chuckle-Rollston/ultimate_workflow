@@ -235,6 +235,34 @@
             h1 { font-size: 1.8rem; }
             .section-title-row { flex-direction: column; gap: 2px; }
         }
+
+        /* ════════════ Dell 1996 reskin override ════════════ */
+        :root, [data-theme="light"] {
+            --bg: #ffffff; --bg2: #ffffff; --bg3: #f1efe9;
+            --border: #000000; --text: #000000;
+            --muted: #555555; --faint: #888888;
+            --blue: #000000; --blue-d: rgba(0,0,0,0.08);
+        }
+        * { border-radius: 0 !important; }
+        body {
+            font-family: "Times New Roman", Times, serif !important;
+            background: #ffffff !important; color: #000000 !important;
+            border: 8px solid #000000;
+        }
+        h1, h2, .stat-val {
+            font-family: "Arial Black","Helvetica Neue",Helvetica,Arial,sans-serif !important;
+            font-weight: 900 !important; letter-spacing: 0 !important;
+        }
+        .kicker, .desc, .stat-label, .section-label, .section-name, .section-meta,
+        .course-divider, .legend-item, .legend-note, .theme-btn, .trend-select,
+        .trend-legend-item, .trend-note, .action-btn, .edit-toggle-btn, .save-btn,
+        .save-hint, .btn-blue, .btn-plain, button, select, label, .topic-age, .marks-link {
+            font-family: Helvetica, Arial, sans-serif !important;
+        }
+        .topic-name { font-family: "Times New Roman", Times, serif !important; }
+        .btn-blue { background: #000000 !important; color: #ffffff !important; border: 1px solid #000000 !important; }
+        .cb.checked, .cb-fill { background: #000000 !important; }
+        .del-btn:hover, .action-btn.danger:hover { color: #e91d2a !important; border-color: #e91d2a !important; }
     </style>
 </head>
 <body>

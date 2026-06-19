@@ -4,21 +4,38 @@ let allNotes = [];
 let currentNoteId = null;
 let currentPaperId = null;
 
+// Dell 1996 ribbon-card tint family — one per product (subject) line
 const SUBJECT_COLORS = {
-  "Math Ext 1": "#6366f1",
-  "Math Ext 2": "#8b5cf6",
-  "Physics": "#06b6d4",
-  "Economics": "#10b981",
-  "English": "#f59e0b",
+  "Math Ext 1": "#8c9ae0",   // periwinkle
+  "Math Ext 2": "#9ab6c8",   // sky
+  "Physics": "#d77a7a",      // salmon
+  "Economics": "#b3bd95",    // sage
+  "English": "#e6915d",      // peach
+  "Math Advanced": "#8e8a25",// olive
 };
 
 // ── Init ──────────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", async () => {
+  applyTheme(localStorage.getItem("theme") || "light");
   await loadConfig();
   checkOllama();
-  showView("dashboard");
+  const hv = (location.hash || "").replace("#", "");
+  showView(document.getElementById("view-" + hv) ? hv : "dashboard");
   pollSyncStatus();
 });
+
+// ── Light / dark theme ────────────────────────────────────────────
+function applyTheme(t) {
+  document.documentElement.setAttribute("data-theme", t);
+  const btn = document.getElementById("theme-btn");
+  if (btn) btn.textContent = t === "dark" ? "☀ Light" : "🌙 Dark";
+}
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const next = cur === "dark" ? "light" : "dark";
+  localStorage.setItem("theme", next);
+  applyTheme(next);
+}
 
 async function loadConfig() {
   const res = await api("/api/config");
@@ -59,11 +76,12 @@ function showView(name) {
     goals: loadGoals,
     timer: loadTimerView,
     trackers: () => loadTracker(window._currentTracker || "ext1"),
+    marks: loadMarks,
   };
   loaders[name]?.();
 }
 
-const TRACKER_LOGGER_VERSION = "2026-05-06-4";
+const TRACKER_LOGGER_VERSION = "2026-06-19-dell";
 
 function loadTracker(name) {
   window._currentTracker = name;
@@ -165,7 +183,7 @@ function showSyncResults(s) {
 
   panel.innerHTML = `
     <div class="border border-gray-700 rounded-xl p-4 mt-3 bg-gray-900 text-sm">
-      <p class="font-semibold text-white mb-3">Sync complete</p>
+      <p class="font-semibold text-black mb-3">Sync complete</p>
       <table class="w-full mb-4">
         <thead><tr class="text-xs text-gray-500"><th class="text-left pr-4 pb-1">Subject</th><th class="text-right pr-4 pb-1">Total</th><th class="text-right pr-4 pb-1">New</th><th class="text-right pb-1">Updated</th></tr></thead>
         <tbody>${rows}</tbody>
@@ -1083,25 +1101,40 @@ async function logSession() {
   }
 }
 
+let _selectedSubject = null;
+
 async function loadTimerStats() {
   const el = document.getElementById("timer-stats");
   try {
     const stats = await api("/api/sessions/stats");
     if (!stats.length) {
-      el.innerHTML = `<p class="text-gray-500 text-sm col-span-5">No sessions yet.</p>`;
+      el.innerHTML = `<p class="text-gray-500 text-sm">No sessions yet.</p>`;
       return;
     }
     el.innerHTML = stats.map(s => {
-      const color = SUBJECT_COLORS[s.subject] || "#6366f1";
+      const color = SUBJECT_COLORS[s.subject] || "#8c9ae0";
       const hrs = (s.total_mins / 60).toFixed(1);
-      return `<div class="card text-center">
-        <div class="w-2 h-2 rounded-full mx-auto mb-2" style="background:${color}"></div>
-        <p class="text-xs text-gray-400 truncate">${s.subject}</p>
-        <p class="text-xl font-bold mt-1">${hrs}h</p>
-        <p class="text-xs text-gray-500">${s.session_count} sessions</p>
+      const sel = s.subject === _selectedSubject;
+      return `<div onclick="selectTimerSubject('${s.subject.replace(/'/g, "\\'")}')"
+        class="card text-center flex-1 min-w-0 cursor-pointer"
+        style="padding:0.55rem 0.4rem;${sel ? "outline:2px solid var(--dell-red);outline-offset:-2px;" : ""}">
+        <div class="w-2 h-2 rounded-full mx-auto mb-1" style="background:${color}"></div>
+        <p class="text-[11px] truncate" style="color:var(--ink-muted)">${s.subject}</p>
+        <p class="text-base font-bold leading-tight">${hrs}h</p>
+        <p class="text-[10px]" style="color:var(--ink-faint)">${s.session_count} sessions</p>
       </div>`;
     }).join("");
   } catch {}
+}
+
+// Click a subject card -> highlight it across the charts + filter session history
+function selectTimerSubject(subj) {
+  _selectedSubject = _selectedSubject === subj ? null : subj;
+  const filter = document.getElementById("history-subject-filter");
+  if (filter) filter.value = _selectedSubject || "";
+  loadTimerStats();
+  loadStudyCharts();
+  loadSessionHistory();
 }
 
 async function loadSessionHistory() {
@@ -1358,7 +1391,7 @@ function showSessionsAtHour(hour) {
   }).join("");
   el.innerHTML = `<div class="flex items-center justify-between mb-2">
       <h4 class="text-sm font-semibold">Sessions starting in the ${hh} hour · ${matches.length} session${matches.length === 1 ? "" : "s"} · avg ${avg}h</h4>
-      <button onclick="document.getElementById('avgtime-detail').innerHTML=''" class="text-gray-500 hover:text-white text-xs">clear ✕</button>
+      <button onclick="document.getElementById('avgtime-detail').innerHTML=''" class="text-gray-500 hover:text-red-500 text-xs">clear ✕</button>
     </div>
     <div class="space-y-1.5 max-h-80 overflow-y-auto">${rows}</div>`;
 }
@@ -1399,6 +1432,14 @@ function barLineChartSVG(opts) {
     const x = sx(b.x), y = sy(b.value);
     g += `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.barColor || "#cbd5e1"}" stroke="#94a3b8" stroke-width="0.3"/>`;
   });
+  // overlay bars (e.g. selected subject's portion of each day), drawn from baseline up
+  if (opts.overlayBars) {
+    opts.overlayBars.forEach(b => {
+      if (b.value <= 0) return;
+      const x = sx(b.x), y = sy(b.value);
+      g += `<rect x="${(x - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.overlayColor || "#8c9ae0"}" stroke="#666" stroke-width="0.3"/>`;
+    });
+  }
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
   if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
   if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
@@ -1411,6 +1452,11 @@ function barLineChartSVG(opts) {
   g += `<rect x="${lx}" y="${ly - 7}" width="14" height="11" fill="${opts.barColor || "#cbd5e1"}" stroke="#94a3b8" stroke-width="0.5"/>`;
   g += `<text x="${lx + 20}" y="${ly + 3}" font-size="11" fill="#222">${_esc(opts.barLabel || "Daily")}</text>`;
   ly += 18;
+  if (opts.overlayBars && opts.overlayLabel) {
+    g += `<rect x="${lx}" y="${ly - 7}" width="14" height="11" fill="${opts.overlayColor || "#8c9ae0"}" stroke="#666" stroke-width="0.5"/>`;
+    g += `<text x="${lx + 20}" y="${ly + 3}" font-size="11" fill="#222">${_esc(opts.overlayLabel)}</text>`;
+    ly += 18;
+  }
   series.forEach(s => {
     g += `<line x1="${lx}" y1="${ly}" x2="${lx + 20}" y2="${ly}" stroke="${s.color}" stroke-width="${s.lw || 1.8}"${s.dash ? ` stroke-dasharray="${s.dash}"` : ""}/>`;
     g += `<text x="${lx + 26}" y="${ly + 3.5}" font-size="11" fill="#222">${_esc(s.name)}</text>`;
@@ -1448,10 +1494,18 @@ async function loadStudyCharts() {
       total += hrs;
       totalPts.push({ x, y: total });
     });
-    const series = Object.keys(bySubject).sort().map(subj => ({
-      name: subj, color: SUBJECT_COLORS[subj] || "#9ca3af", lw: 1.6, points: bySubject[subj].points,
-    }));
-    series.push({ name: "Total", color: "#111111", lw: 2.4, dash: "6 3", points: totalPts });
+    const sel = _selectedSubject;
+    const series = Object.keys(bySubject).sort().map(subj => {
+      const isSel = sel && subj === sel;
+      const dim = sel && subj !== sel;
+      return {
+        name: subj,
+        color: dim ? "#d9d9d9" : (SUBJECT_COLORS[subj] || "#9ca3af"),
+        lw: isSel ? 3 : (dim ? 1 : 1.6),
+        points: bySubject[subj].points,
+      };
+    });
+    series.push({ name: "Total", color: sel ? "#cfcfcf" : "#111111", lw: sel ? 1.4 : 2.4, dash: "6 3", points: totalPts });
     const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
     cumHost.innerHTML = lineChartSVG({ series, yLabel: "Cumulative hours", xLabel: "Date", xfmt });
 
@@ -1473,7 +1527,7 @@ async function loadStudyCharts() {
         value: buckets[h] ? +(buckets[h].sum / buckets[h].n).toFixed(2) : 0,
       });
     }
-    avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#6366f1", barClick: "showSessionsAtHour" });
+    avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#8c9ae0", barClick: "showSessionsAtHour" });
 
     // Time studied per day (bars) + 7/30-day moving averages + cumulative average
     const dailyHost = document.getElementById("daily-chart");
@@ -1481,9 +1535,11 @@ async function loadStudyCharts() {
       const DAY = 86400000;
       const dayKey = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
       const totals = {};
+      const selDay = {};
       sessions.forEach(s => {
         const k = dayKey(new Date(s.started_at).getTime());
         totals[k] = (totals[k] || 0) + s.duration_mins / 60;
+        if (sel && s.subject === sel) selDay[k] = (selDay[k] || 0) + s.duration_mins / 60;
       });
       const firstDay = dayKey(new Date(sessions[0].started_at).getTime());
       const lastDay = dayKey(new Date(sessions[sessions.length - 1].started_at).getTime());
@@ -1505,11 +1561,14 @@ async function loadStudyCharts() {
       const xfmtDay = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
       dailyHost.innerHTML = barLineChartSVG({
         bars: days.map(d => ({ x: d.x, value: d.total })),
-        barColor: "#cbd5e1", barLabel: "Daily hours",
+        barColor: sel ? "#dcdcd2" : "#b3bd95", barLabel: sel ? "All subjects" : "Daily hours",
+        overlayBars: sel ? days.map(d => ({ x: d.x, value: +(selDay[d.x] || 0).toFixed(3) })) : null,
+        overlayColor: SUBJECT_COLORS[sel] || "#8c9ae0",
+        overlayLabel: sel,
         series: [
-          { name: "7-day avg", color: "#2563eb", lw: 1.8, points: ma7 },
-          { name: "30-day avg", color: "#ea580c", lw: 1.8, points: ma30 },
-          { name: "Cumulative avg", color: "#111111", lw: 2, dash: "6 3", points: cumAvg },
+          { name: "7-day avg", color: "#0000ee", lw: 1.8, points: ma7 },
+          { name: "30-day avg", color: "#8e8a25", lw: 1.8, points: ma30 },
+          { name: "Cumulative avg", color: "#000000", lw: 2, dash: "6 3", points: cumAvg },
         ],
         yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay,
       });
@@ -1518,6 +1577,136 @@ async function loadStudyCharts() {
     cumHost.innerHTML = `<p class="text-gray-500 text-sm">Could not load charts.</p>`;
   }
 }
+
+// ── Marks ─────────────────────────────────────────────────────────
+const MARKS_KEY = "marksData";
+function _marksLoad() { try { return JSON.parse(localStorage.getItem(MARKS_KEY)) || {}; } catch { return {}; } }
+function _marksSave(d) { localStorage.setItem(MARKS_KEY, JSON.stringify(d)); }
+function _slug(s) { return String(s).replace(/[^a-zA-Z0-9]/g, "_"); }
+
+function _subjectMarks(data, subj) {
+  if (!data[subj]) {
+    data[subj] = {
+      goal: "", internalWeight: 50,
+      tasks: [{ mark: "", weight: "" }, { mark: "", weight: "" }, { mark: "", weight: "" }, { mark: "", weight: "" }],
+      parts: [],
+    };
+  }
+  return data[subj];
+}
+
+function loadMarks() {
+  const host = document.getElementById("marks-container");
+  if (!host) return;
+  if (!subjects.length) { host.innerHTML = `<p class="text-gray-500 text-sm">No subjects configured.</p>`; return; }
+  const data = _marksLoad();
+  host.innerHTML = subjects.map(s => marksSubjectHTML(_subjectMarks(data, s.name), s.name, s.color || "#8c9ae0")).join("");
+  _marksSave(data);
+  subjects.forEach(s => recomputeSubject(s.name));
+}
+
+function marksSubjectHTML(m, subj, color) {
+  const sg = _slug(subj);
+  const esc = v => String(v == null ? "" : v).replace(/"/g, "&quot;");
+  const head = m.tasks.map((t, i) => `<th>AST${i + 1}</th>`).join("");
+  const cell = (kind, i, val) => `<td><input class="marks-cell" inputmode="decimal" data-subject="${esc(subj)}" data-kind="${kind}" data-idx="${i}" value="${esc(val)}" oninput="marksInput(this)"></td>`;
+  const markR = m.tasks.map((t, i) => cell("task-mark", i, t.mark)).join("");
+  const weightR = m.tasks.map((t, i) => cell("task-weight", i, t.weight)).join("");
+  const mwR = m.tasks.map((t, i) => `<td><span id="mw_${sg}_${i}" class="marks-comp"></span></td>`).join("");
+
+  const partsHead = m.parts.map((p, i) => `<th><input class="marks-cell" style="text-align:center" data-subject="${esc(subj)}" data-kind="part-name" data-idx="${i}" value="${esc(p.name)}" oninput="marksInput(this)" placeholder="Part ${i + 1}"></th>`).join("");
+  const possR = m.parts.map((p, i) => cell("part-possible", i, p.possible)).join("");
+  const gotR = m.parts.map((p, i) => cell("part-got", i, p.got)).join("");
+
+  return `<div class="card">
+    <div class="flex items-center gap-2 mb-3">
+      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${color}"></span>
+      <h3 style="font-family:var(--font-display);font-weight:900;font-size:1.05rem">${subj}</h3>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="marks-table">
+        <tr><th class="rowlabel">Assessment</th>${head}
+          <th rowspan="4" style="border:none;background:transparent;padding-left:12px;vertical-align:top;text-align:left">
+            <button class="btn-secondary" style="padding:2px 8px" onclick="marksAddTask('${esc(subj)}')">+ Task</button><br>
+            <button class="btn-secondary" style="padding:2px 8px;margin-top:4px" onclick="marksDelTask('${esc(subj)}')">− Task</button>
+          </th></tr>
+        <tr><td class="rowlabel">Mark</td>${markR}</tr>
+        <tr><td class="rowlabel">Weighting</td>${weightR}</tr>
+        <tr><td class="rowlabel">Mark × Weight</td>${mwR}</tr>
+      </table>
+    </div>
+    <div class="flex flex-wrap gap-4 mt-4 items-end">
+      <div><div class="label">Internal Mark</div><div id="internal_${sg}" class="marks-summary"></div></div>
+      <div><div class="label">Needed HSC Mark</div><div id="needed_${sg}" class="marks-summary marks-needed"></div></div>
+      <div><div class="label">Goal (Total Avg)</div><input class="text-input" style="width:90px" inputmode="decimal" data-subject="${esc(subj)}" data-kind="goal" value="${esc(m.goal)}" oninput="marksInput(this)"></div>
+      <div><div class="label">Internal Weight %</div><input class="text-input" style="width:90px" inputmode="decimal" data-subject="${esc(subj)}" data-kind="iw" value="${esc(m.internalWeight)}" oninput="marksInput(this)"></div>
+      <div><div class="label">External Weight %</div><div class="marks-summary"><span id="ew_${sg}">${100 - (parseFloat(m.internalWeight) || 0)}</span></div></div>
+    </div>
+    <div class="mt-5">
+      <div class="flex items-center justify-between mb-2">
+        <div class="label" style="margin:0">Where can I lose marks?</div>
+        <div class="flex gap-2">
+          <button class="btn-secondary" style="padding:2px 8px" onclick="marksAddPart('${esc(subj)}')">+ Part</button>
+          <button class="btn-secondary" style="padding:2px 8px" onclick="marksDelPart('${esc(subj)}')">− Part</button>
+        </div>
+      </div>
+      ${m.parts.length ? `<div class="overflow-x-auto"><table class="marks-table">
+        <tr><th class="rowlabel">Part</th>${partsHead}<th>Total</th></tr>
+        <tr><td class="rowlabel">Possible</td>${possR}<td><span id="ptot_poss_${sg}" class="marks-comp"></span></td></tr>
+        <tr><td class="rowlabel">What I'm getting</td>${gotR}<td><span id="ptot_got_${sg}" class="marks-comp"></span></td></tr>
+      </table></div>` : `<p class="text-xs" style="color:var(--ink-faint)">No parts yet — add exam parts (e.g. MCQs, Essay, Short Answer).</p>`}
+    </div>
+  </div>`;
+}
+
+function recomputeSubject(subj) {
+  const data = _marksLoad();
+  const m = data[subj];
+  if (!m) return;
+  const sg = _slug(subj);
+  let internal = 0;
+  m.tasks.forEach((t, i) => {
+    const mark = parseFloat(t.mark) || 0, w = parseFloat(t.weight) || 0;
+    const mw = mark * w / 100;
+    internal += mw;
+    const c = document.getElementById(`mw_${sg}_${i}`);
+    if (c) c.textContent = (t.mark === "" && t.weight === "") ? "" : mw.toFixed(2);
+  });
+  const intCell = document.getElementById(`internal_${sg}`);
+  if (intCell) intCell.textContent = internal ? internal.toFixed(2) : "—";
+  const iw = (parseFloat(m.internalWeight) || 0) / 100, ew = 1 - iw;
+  const goal = parseFloat(m.goal);
+  const needCell = document.getElementById(`needed_${sg}`);
+  if (needCell) needCell.textContent = (!isNaN(goal) && ew > 0) ? Math.round((goal - iw * internal) / ew) : "—";
+  let poss = 0, got = 0;
+  m.parts.forEach(p => { poss += parseFloat(p.possible) || 0; got += parseFloat(p.got) || 0; });
+  const pp = document.getElementById(`ptot_poss_${sg}`); if (pp) pp.textContent = poss || "";
+  const pg = document.getElementById(`ptot_got_${sg}`); if (pg) pg.textContent = got || "";
+}
+
+function marksInput(el) {
+  const data = _marksLoad();
+  const subj = el.dataset.subject, kind = el.dataset.kind, idx = el.dataset.idx, v = el.value;
+  const m = _subjectMarks(data, subj);
+  if (kind === "task-mark") m.tasks[idx].mark = v;
+  else if (kind === "task-weight") m.tasks[idx].weight = v;
+  else if (kind === "goal") m.goal = v;
+  else if (kind === "iw") {
+    m.internalWeight = v;
+    const ext = document.getElementById(`ew_${_slug(subj)}`);
+    if (ext) ext.textContent = 100 - (parseFloat(v) || 0);
+  }
+  else if (kind === "part-name") m.parts[idx].name = v;
+  else if (kind === "part-possible") m.parts[idx].possible = v;
+  else if (kind === "part-got") m.parts[idx].got = v;
+  _marksSave(data);
+  recomputeSubject(subj);
+}
+
+function marksAddTask(subj) { const d = _marksLoad(); _subjectMarks(d, subj).tasks.push({ mark: "", weight: "" }); _marksSave(d); loadMarks(); }
+function marksDelTask(subj) { const d = _marksLoad(); const t = _subjectMarks(d, subj).tasks; if (t.length > 1) t.pop(); _marksSave(d); loadMarks(); }
+function marksAddPart(subj) { const d = _marksLoad(); _subjectMarks(d, subj).parts.push({ name: "", possible: "", got: "" }); _marksSave(d); loadMarks(); }
+function marksDelPart(subj) { const d = _marksLoad(); const p = _subjectMarks(d, subj).parts; if (p.length) p.pop(); _marksSave(d); loadMarks(); }
 
 async function importCsv() {
   const btn = document.getElementById("import-csv-btn");

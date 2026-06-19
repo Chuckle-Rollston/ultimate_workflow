@@ -1,148 +1,281 @@
-/* Navigation */
+/* ============================================================
+   Dell 1996 design language
+   Black page frame · white canvas · black ink · sharp corners
+   Arial Black display / Helvetica UI / Times New Roman body
+   Dell red (#e91d2a) reserved as the single chromatic accent
+   ============================================================ */
+
+:root {
+  --dell-red: #e91d2a;
+  --canvas: #ffffff;
+  --surface: #f1efe9;
+  --surface-2: #ededed;
+  --ink: #000000;
+  --ink-muted: #555555;
+  --ink-faint: #777777;
+  --line: #000000;
+  --link: #0000ee;
+  --yellow: #fcc20f;
+  --font-display: "Arial Black", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-ui: Helvetica, Arial, sans-serif;
+  --font-body: "Times New Roman", Times, serif;
+}
+
+[data-theme="dark"] {
+  --dell-red: #ff5a64;
+  --canvas: #1c1c1e;
+  --surface: #2c2c2e;
+  --surface-2: #3a3a3c;
+  --ink: #f2f2f7;
+  --ink-muted: #a1a1aa;
+  --ink-faint: #8e8e93;
+  --line: #48484a;
+  --link: #6ea8fe;
+  --yellow: #fcc20f;
+}
+
+:root { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+/* The literal black page frame around the whole viewport */
+body {
+  background: var(--canvas) !important;
+  color: var(--ink) !important;
+  font-family: var(--font-body);
+  border: 8px solid var(--ink);
+}
+
+/* Fixed sidebar + independently-scrolling main, so Sync Notes stays bottom-left */
+html, body { height: 100vh; }
+body { overflow: hidden; }
+aside { height: 100%; overflow-y: auto; }
+main { height: 100%; overflow-y: auto; }
+
+/* Sans for UI, serif for body — the inverse of the modern convention */
+button, select, input, .label, .nav-btn, .tab-btn, .btn-primary, .btn-secondary,
+.section-title, .badge { font-family: var(--font-ui); }
+
+/* Chunky Arial Black display headings */
+h1, h2 {
+  font-family: var(--font-display);
+  font-weight: 900;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+h3, h4 { font-family: var(--font-ui); font-weight: 700; color: var(--ink); }
+
+/* Force every border hairline to pure black (Dell uses 1px black rules) */
+[class*="border-gray-"] { border-color: var(--line) !important; }
+
+a { color: var(--link); text-decoration: underline; }
+
+/* ── Navigation (icon-label nav: white bg, black ink, red active indicator) ── */
 .nav-btn {
   display: block;
   width: 100%;
   text-align: left;
   padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
-  font-size: 0.875rem;
-  color: #9ca3af;
-  background: transparent;
+  border-radius: 0;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  background: var(--canvas);
   border: none;
+  border-left: 3px solid transparent;
   cursor: pointer;
-  transition: background 0.15s, color 0.15s;
+  transition: background 0.1s, color 0.1s;
 }
-.nav-btn:hover { background: #1f2937; color: #fff; }
-.nav-btn.active { background: #1f2937; color: #fff; }
+.nav-btn:hover { background: var(--surface-2); color: var(--ink); }
+.nav-btn.active {
+  background: var(--ink);
+  color: var(--canvas);
+}
 
-/* Cards */
+/* Per-item accent bar (one Dell color each — always visible, not all red) */
+.nav-btn[data-view="dashboard"]   { border-left-color: #e91d2a; } /* red */
+.nav-btn[data-view="notes"]       { border-left-color: #8c9ae0; } /* periwinkle */
+.nav-btn[data-view="analysis"]    { border-left-color: #d77a7a; } /* salmon */
+.nav-btn[data-view="plan"]        { border-left-color: #b3bd95; } /* sage */
+.nav-btn[data-view="assessments"] { border-left-color: #e6915d; } /* peach */
+.nav-btn[data-view="goals"]       { border-left-color: #fcc20f; } /* yellow */
+.nav-btn[data-view="timer"]       { border-left-color: #9ab6c8; } /* sky */
+.nav-btn[data-view="trackers"]    { border-left-color: #8e8a25; } /* olive */
+.nav-btn[data-view="marks"]       { border-left-color: #6a26a4; } /* purple */
+
+/* ── Marks tab ── */
+.marks-table { border-collapse: collapse; width: 100%; }
+.marks-table th, .marks-table td {
+  border: 1px solid var(--line);
+  padding: 4px 8px; font-size: 13px; text-align: right;
+  font-family: var(--font-body); color: var(--ink);
+}
+.marks-table th {
+  font-family: var(--font-ui); font-weight: 700; text-transform: uppercase;
+  font-size: 11px; letter-spacing: 0.03em; background: var(--surface); text-align: center;
+}
+.marks-table td.rowlabel, .marks-table th.rowlabel {
+  text-align: left; font-family: var(--font-ui); font-weight: 700;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em;
+  background: var(--surface); white-space: nowrap;
+}
+.marks-cell {
+  width: 100%; min-width: 48px; border: none; background: transparent;
+  color: var(--ink); font-family: var(--font-body); font-size: 13px;
+  text-align: right; outline: none;
+}
+.marks-cell:focus { background: var(--surface-2); }
+.marks-summary {
+  border: 1px solid var(--line); padding: 5px 12px; min-width: 64px;
+  font-family: var(--font-ui); font-weight: 700; text-align: right;
+}
+.marks-needed { background: #2fa3a3; color: #ffffff; border-color: #2fa3a3; }
+
+/* ── Cards (white surface, 1px black hairline, sharp) ── */
 .card {
-  background: #111827;
-  border: 1px solid #1f2937;
-  border-radius: 0.75rem;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 0;
   padding: 1.25rem;
 }
 
+/* ── Section eyebrow: Helvetica bold caps ── */
 .section-title {
   font-size: 0.75rem;
-  font-weight: 600;
-  color: #9ca3af;
+  font-weight: 700;
+  color: var(--ink);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   margin-bottom: 0.75rem;
 }
 
-/* Buttons */
+/* ── Buttons ── */
 .btn-primary {
-  background: #4f46e5;
-  color: #fff;
-  font-size: 0.875rem;
-  font-weight: 500;
+  background: var(--ink);
+  color: var(--canvas);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
   padding: 0.5rem 1rem;
-  border-radius: 0.5rem;
-  border: none;
+  border-radius: 0;
+  border: 1px solid var(--line);
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background 0.1s, color 0.1s;
 }
-.btn-primary:hover { background: #6366f1; }
-.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-primary:hover { background: var(--canvas); color: var(--ink); }
+.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .btn-secondary {
-  background: #374151;
-  color: #fff;
-  font-size: 0.875rem;
-  font-weight: 500;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
   padding: 0.5rem 1rem;
-  border-radius: 0.5rem;
-  border: none;
+  border-radius: 0;
+  border: 1px solid var(--line);
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background 0.1s, color 0.1s;
 }
-.btn-secondary:hover { background: #4b5563; }
-.btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-secondary:hover { background: var(--ink); color: var(--canvas); }
+.btn-secondary:disabled { opacity: 0.4; cursor: not-allowed; }
 
-/* Form inputs */
+/* ── Form inputs (white fill, 1px black border, sharp, Times inside) ── */
 .select-input {
-  background: #1f2937;
-  border: 1px solid #374151;
-  color: #f9fafb;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: var(--font-body);
   font-size: 0.875rem;
-  border-radius: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  border-radius: 0;
+  padding: 0.4rem 0.5rem;
   appearance: none;
   -webkit-appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%239ca3af' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23888888' d='M6 8L1 3h10z'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 0.75rem center;
-  padding-right: 2rem;
+  background-position: right 0.5rem center;
+  padding-right: 1.75rem;
   cursor: pointer;
   outline: none;
 }
-.select-input:focus { border-color: #6366f1; }
-.select-input option {
-  background: #1f2937;
-  color: #f9fafb;
-}
+.select-input:focus { border-color: var(--dell-red); outline: 1px solid var(--dell-red); }
+.select-input option { background: var(--canvas); color: var(--ink); }
 
 .text-input {
-  background: #1f2937;
-  border: 1px solid #374151;
-  color: #f9fafb;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: var(--font-body);
   font-size: 0.875rem;
-  border-radius: 0.5rem;
-  padding: 0.5rem 0.75rem;
+  border-radius: 0;
+  padding: 0.4rem 0.5rem;
   outline: none;
 }
-.text-input:focus { border-color: #6366f1; }
-.text-input::placeholder { color: #6b7280; }
+.text-input:focus { border-color: var(--dell-red); outline: 1px solid var(--dell-red); }
+.text-input::placeholder { color: #777; }
 
-/* Date/time inputs need explicit color override */
 input[type="date"],
 input[type="datetime-local"],
 input[type="number"],
 input[type="text"] {
-  color-scheme: dark;
+  color-scheme: inherit;
 }
 
+/* ── Labels: Helvetica bold caps ── */
 .label {
   display: block;
-  font-size: 0.75rem;
-  color: #9ca3af;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink);
   margin-bottom: 0.25rem;
 }
 
-/* Tabs */
+/* ── Tabs: black ink, red active underline ── */
 .tab-btn {
   padding: 0.5rem 1rem;
-  font-size: 0.875rem;
-  color: #9ca3af;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #777;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
   cursor: pointer;
-  transition: color 0.15s, border-color 0.15s;
+  transition: color 0.1s, border-color 0.1s;
 }
-.tab-btn:hover { color: #fff; }
-.tab-btn.active { color: #fff; border-bottom-color: #6366f1; }
+.tab-btn:hover { color: var(--ink); }
+.tab-btn.active { color: var(--ink); border-bottom-color: var(--dell-red); }
 
-/* Notes */
+/* ── List rows ── */
 .note-row {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   padding: 0.75rem;
-  background: #111827;
-  border-radius: 0.5rem;
-  border: 1px solid #1f2937;
+  background: var(--canvas);
+  border-radius: 0;
+  border: 1px solid var(--line);
   cursor: pointer;
-  transition: border-color 0.15s;
+  transition: background 0.1s;
 }
-.note-row:hover { border-color: #4b5563; }
+.note-row:hover { background: var(--surface-2); }
 
+/* ── Badges: sharp, black-bordered chips (no pill) ── */
 .badge {
-  font-size: 0.75rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: 9999px;
-  font-weight: 500;
+  font-size: 0.6875rem;
+  padding: 0.0625rem 0.4rem;
+  border-radius: 0;
+  border: 1px solid var(--line);
+  font-weight: 700;
+  text-transform: uppercase;
   white-space: nowrap;
 }
+
+/* JS-generated rows use bg-gray-800 -> light surface; lend them a hairline */
+.bg-gray-800 { background: var(--surface) !important; border: 1px solid var(--line); }

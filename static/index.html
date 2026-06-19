@@ -5,15 +5,46 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Study Workflow</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    // Dell 1996 design language — light canvas, black ink, sharp corners, reserved red
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Helvetica', 'Arial', 'sans-serif'],
+            serif: ['"Times New Roman"', 'Times', 'serif'],
+          },
+          borderRadius: {
+            none: '0', sm: '0', DEFAULT: '0', md: '0', lg: '0',
+            xl: '0', '2xl': '0', '3xl': '0', full: '9999px',
+          },
+          colors: {
+            // theme-aware via CSS variables (see :root / [data-theme="dark"] in style.css)
+            gray: {
+              50: 'var(--ink)', 100: 'var(--ink)', 200: 'var(--ink)', 300: 'var(--ink)',
+              400: 'var(--ink-muted)', 500: 'var(--ink-muted)', 600: 'var(--ink-faint)',
+              700: 'var(--surface-2)', 800: 'var(--surface)', 900: 'var(--canvas)', 950: 'var(--canvas)',
+            },
+            indigo: { 300: 'var(--dell-red)', 400: 'var(--dell-red)', 500: 'var(--dell-red)', 600: 'var(--dell-red)' },
+            red: { 200: '#7a0710', 300: '#b3121f', 400: 'var(--dell-red)', 500: 'var(--dell-red)', 600: 'var(--dell-red)', 700: 'var(--line)', 900: '#fbe0e2' },
+            green: { 400: '#8e8a25', 500: '#8e8a25' },   // olive (in-palette) for "live"/ok
+            blue: { 400: 'var(--link)' },                 // classic Mosaic link blue
+            yellow: { 300: 'var(--yellow)', 400: 'var(--yellow)' },
+          },
+        },
+      },
+    };
+  </script>
+  <script>try { var _qt = new URLSearchParams(location.search).get('theme'); if (_qt) localStorage.setItem('theme', _qt); document.documentElement.setAttribute('data-theme', localStorage.getItem('theme') || 'light'); } catch (e) {}</script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/style.css?v=10" />
 </head>
 <body class="bg-gray-950 text-gray-100 min-h-screen flex">
 
   <!-- Sidebar -->
   <aside id="sidebar" class="w-56 bg-gray-900 border-r border-gray-800 flex flex-col shrink-0">
     <div class="p-4 border-b border-gray-800">
-      <h1 class="text-lg font-bold text-white">Study Workflow</h1>
+      <h1 class="text-lg font-bold text-black">Study Workflow</h1>
       <p id="ollama-badge" class="text-xs mt-1 text-gray-500">checking ollama...</p>
     </div>
 
@@ -26,13 +57,14 @@
       <button onclick="showView('goals')" class="nav-btn" data-view="goals">Goals</button>
       <button onclick="showView('timer')" class="nav-btn" data-view="timer">Timer</button>
       <button onclick="showView('trackers')" class="nav-btn" data-view="trackers">Trackers</button>
+      <button onclick="showView('marks')" class="nav-btn" data-view="marks">Marks</button>
     </nav>
 
     <div class="p-3 border-t border-gray-800 space-y-2">
-      <button onclick="syncNotes()" id="sync-btn"
-        class="w-full bg-indigo-600 hover:bg-indigo-500 text-white text-sm py-2 px-3 rounded-lg font-medium transition">
-        Sync Notes
-      </button>
+      <div class="flex gap-2">
+        <button onclick="syncNotes()" id="sync-btn" class="btn-primary flex-1">Sync Notes</button>
+        <button onclick="toggleTheme()" id="theme-btn" class="btn-secondary" title="Toggle light / dark mode">🌙 Dark</button>
+      </div>
       <p id="sync-status" class="text-xs text-gray-500 text-center"></p>
     </div>
     <div id="sync-results-panel" class="hidden px-3 pb-3 overflow-auto max-h-96"></div>
@@ -172,7 +204,7 @@
         <!-- Live timer -->
         <div class="card">
           <h3 class="section-title">Live Timer</h3>
-          <div id="timer-display" class="text-6xl font-mono font-bold text-center py-6 text-white">00:00:00</div>
+          <div id="timer-display" class="text-6xl font-mono font-bold text-center py-6 text-black">00:00:00</div>
           <div id="timer-active-label" class="text-center text-sm text-gray-500 mb-4"></div>
           <div id="timer-controls-idle" class="space-y-3">
             <div>
@@ -224,7 +256,7 @@
         <!-- Stats -->
         <div class="card lg:col-span-2">
           <h3 class="section-title">Time by Subject</h3>
-          <div id="timer-stats" class="grid grid-cols-2 md:grid-cols-5 gap-4"></div>
+          <div id="timer-stats" class="flex gap-2"></div>
         </div>
 
         <!-- Cumulative study time graph -->
@@ -277,6 +309,15 @@
               style="width:100%;height:calc(100vh - 200px);border:1px solid #1f2937;border-radius:8px;background:#1c1c1e"></iframe>
     </div>
 
+    <!-- Marks -->
+    <div id="view-marks" class="view hidden p-6">
+      <div class="flex items-center justify-between mb-6">
+        <h2 class="text-2xl font-bold">Marks</h2>
+        <span class="text-xs" style="color:var(--ink-muted)">Internal vs external defaults to 50/50 · saves to your browser</span>
+      </div>
+      <div id="marks-container" class="space-y-6"></div>
+    </div>
+
   </main>
 
   <!-- Edit Session Modal -->
@@ -284,7 +325,7 @@
     <div class="card w-full max-w-md">
       <div class="flex items-center justify-between mb-4">
         <h3 class="font-bold text-lg">Edit Session</h3>
-        <button onclick="closeEditModal()" class="text-gray-400 hover:text-white">✕</button>
+        <button onclick="closeEditModal()" class="text-gray-400 hover:text-red-500">✕</button>
       </div>
       <input type="hidden" id="edit-session-id" />
       <div class="space-y-3">
@@ -324,7 +365,7 @@
           <button id="modal-classify-btn" onclick="classifyNote()" class="btn-secondary text-xs">Classify</button>
           <button id="modal-latex-btn" onclick="convertLatex()" class="btn-secondary text-xs">→ LaTeX</button>
           <button id="modal-mark-btn" onclick="markPaper()" class="btn-primary text-xs hidden">Mark Paper</button>
-          <button onclick="closeModal()" class="text-gray-400 hover:text-white ml-2">✕</button>
+          <button onclick="closeModal()" class="text-gray-400 hover:text-red-500 ml-2">✕</button>
         </div>
       </div>
       <div class="flex border-b border-gray-800">
@@ -344,6 +385,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>
