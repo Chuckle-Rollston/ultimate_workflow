@@ -1082,7 +1082,15 @@ let _timerInterval = null;
 let _activeSessionId = null;
 let _timerStart = null;
 
+async function dedupeCsv() {
+  try {
+    const res = await api("/api/sessions/dedupe-csv", "POST");
+    if (res.removed > 0) showToast(`Removed ${res.removed} duplicate CSV row${res.removed === 1 ? "" : "s"}`);
+  } catch {}
+}
+
 async function loadTimerView() {
+  dedupeCsv();   // tidy the study log whenever the Timer tab is opened
   await Promise.all([checkActiveSession(), loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
   // pre-fill log datetime to now
   const now = new Date();

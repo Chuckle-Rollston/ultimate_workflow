@@ -126,6 +126,48 @@ async def import_csv(replace: bool = False) -> dict:
     return {"added": added, "skipped": skipped, "total_rows": added + skipped}
 
 
+def dedupe_csv() -> dict:
+    """Remove rows that share a (date, start_time) with another row, keeping the
+    one with the most logged study time. Returns how many were removed."""
+    if not CSV_PATH.exists():
+        return {"removed": 0}
+    with open(CSV_PATH, newline="") as f:
+        rows = list(csv.reader(f))
+    if len(rows) <= 1 or rows[0][:2] != ["date", "start_time"]:
+        return {"removed": 0}
+    header, data = rows[0], rows[1:]
+
+    def score(r):
+        total = 0.0
+        for v in r[2:]:
+            try:
+                total += float(v)
+            except (ValueError, TypeError):
+                pass
+        return total
+
+    groups: dict = {}
+    for i, r in enumerate(data):
+        if len(r) >= 2:
+            groups.setdefault((r[0], r[1]), []).append(i)
+
+    drop = set()
+    for idxs in groups.values():
+        if len(idxs) > 1:
+            keep = max(idxs, key=lambda i: score(data[i]))
+            drop.update(i for i in idxs if i != keep)
+
+    if not drop:
+        return {"removed": 0}
+
+    kept = [r for i, r in enumerate(data) if i not in drop]
+    with open(CSV_PATH, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(header)
+        writer.writerows(kept)
+    return {"removed": len(drop)}
+
+
 def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
     col = _subject_to_col(subject)
 

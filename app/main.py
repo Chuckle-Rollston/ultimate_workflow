@@ -16,7 +16,7 @@ from .ollama_client import (
 )
 from .marker import run_marking
 from .analyzer import get_weakness_data, get_subject_stats
-from .csv_sync import import_csv, append_to_csv
+from .csv_sync import import_csv, append_to_csv, dedupe_csv
 from .reminders_sync import sync_hw_reminders, get_homework
 from .planner import build_plan, get_latest_plan
 
@@ -784,3 +784,8 @@ async def session_stats():
 @app.post("/api/sessions/import-csv")
 async def import_csv_endpoint(replace: bool = False):
     return await import_csv(replace)
+
+
+@app.post("/api/sessions/dedupe-csv")
+async def dedupe_csv_endpoint():
+    return dedupe_csv()
