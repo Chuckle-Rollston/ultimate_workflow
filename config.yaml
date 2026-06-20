@@ -27,7 +27,7 @@ notes:
   push_latex_to_notes: true
 
 csv:
-  path: "/Users/charlesrollston/Desktop/ultimate_workflow/data/study_log.csv"
+  path: "data/study_log.csv"
   column_map:
     english: "English"
     math_ext1: "Math Ext 1"

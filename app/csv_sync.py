@@ -93,9 +93,6 @@ async def import_csv() -> dict:
 
 
 def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
-    if not CSV_PATH.exists():
-        return
-
     reverse_map = {v: k for k, v in COL_MAP.items()}
     col = reverse_map.get(subject)
     if not col:
@@ -113,6 +110,11 @@ def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
     for c in SUBJECT_COLS:
         row[c] = hours if c == col else 0.0
 
+    fieldnames = ["date", "start_time"] + SUBJECT_COLS
+    new_file = not CSV_PATH.exists()
+    CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(CSV_PATH, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=["date", "start_time"] + SUBJECT_COLS)
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if new_file:
+            writer.writeheader()
         writer.writerow(row)

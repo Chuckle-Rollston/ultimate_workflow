@@ -17,6 +17,7 @@ const SUBJECT_COLORS = {
 // ── Init ──────────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", async () => {
   applyTheme(localStorage.getItem("theme") || "light");
+  document.addEventListener("keydown", marksKeyNav);
   await loadConfig();
   checkOllama();
   const hv = (location.hash || "").replace("#", "");
@@ -985,12 +986,23 @@ async function loadTimerView() {
   document.getElementById("log-datetime").value = now.toISOString().slice(0, 16);
 }
 
+// Current local wall-clock instant, tagged +00:00 (matches the app's CSV/display convention)
+function localWallClockISO() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19) + "+00:00";
+}
+// Turn a stored wall-clock-tagged-UTC timestamp back into the real local instant (for live elapsed)
+function wallClockToLocalDate(iso) {
+  const d = new Date(iso);
+  return new Date(d.getTime() + d.getTimezoneOffset() * 60000);
+}
+
 async function checkActiveSession() {
   try {
     const session = await api("/api/sessions/active");
     if (session) {
       _activeSessionId = session.id;
-      _timerStart = new Date(session.started_at);
+      _timerStart = wallClockToLocalDate(session.started_at);
       const subj = session.subject;
       const topic = session.topic || "";
       document.getElementById("timer-active-label").textContent =
@@ -1030,9 +1042,9 @@ async function startTimer() {
   const topic = document.getElementById("timer-topic").value.trim();
   if (!subject) { alert("Select a subject first."); return; }
   try {
-    const res = await api("/api/sessions/start", "POST", { subject, topic });
+    const res = await api("/api/sessions/start", "POST", { subject, topic, started_at: localWallClockISO() });
     _activeSessionId = res.session_id;
-    _timerStart = new Date(res.started_at);
+    _timerStart = new Date();   // real local now, for the live elapsed clock
     document.getElementById("timer-active-label").textContent =
       `${subject}${topic ? " — " + topic : ""}`;
     setTimerRunning(true);
@@ -1047,7 +1059,7 @@ async function stopTimer() {
   clearInterval(_timerInterval);
   _timerInterval = null;
   try {
-    const res = await api("/api/sessions/stop", "POST", { session_id: _activeSessionId });
+    const res = await api("/api/sessions/stop", "POST", { session_id: _activeSessionId, ended_at: localWallClockISO() });
     const mins = res.duration_mins;
     const h = Math.floor(mins / 60);
     const m = Math.floor(mins % 60);
@@ -1579,10 +1591,19 @@ async function loadStudyCharts() {
 }
 
 // ── Marks ─────────────────────────────────────────────────────────
-const MARKS_KEY = "marksData";
-function _marksLoad() { try { return JSON.parse(localStorage.getItem(MARKS_KEY)) || {}; } catch { return {}; } }
-function _marksSave(d) { localStorage.setItem(MARKS_KEY, JSON.stringify(d)); }
+const MARKS_KEY = "marksData";          // offline cache only
+let _marksData = {};                     // in-memory; source of truth is the DB (/api/marks)
+let _marksSaveTimer = null;
 function _slug(s) { return String(s).replace(/[^a-zA-Z0-9]/g, "_"); }
+
+// Debounced persist to the database (+ local cache for offline)
+function marksPersist() {
+  try { localStorage.setItem(MARKS_KEY, JSON.stringify(_marksData)); } catch {}
+  clearTimeout(_marksSaveTimer);
+  _marksSaveTimer = setTimeout(() => {
+    api("/api/marks", "PUT", _marksData).catch(() => {});
+  }, 500);
+}
 
 function _subjectMarks(data, subj) {
   if (!data[subj]) {
@@ -1595,13 +1616,28 @@ function _subjectMarks(data, subj) {
   return data[subj];
 }
 
-function loadMarks() {
+async function loadMarks() {
   const host = document.getElementById("marks-container");
   if (!host) return;
   if (!subjects.length) { host.innerHTML = `<p class="text-gray-500 text-sm">No subjects configured.</p>`; return; }
-  const data = _marksLoad();
-  host.innerHTML = subjects.map(s => marksSubjectHTML(_subjectMarks(data, s.name), s.name, s.color || "#8c9ae0")).join("");
-  _marksSave(data);
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem(MARKS_KEY)) || {}; } catch {}
+  try {
+    const res = await api("/api/marks");
+    const server = (res && res.data) || {};
+    // prefer server; fall back to (and migrate) any existing local data
+    _marksData = Object.keys(server).length ? server : local;
+  } catch {
+    _marksData = local;
+  }
+  renderMarks();
+}
+
+function renderMarks() {
+  const host = document.getElementById("marks-container");
+  if (!host) return;
+  host.innerHTML = subjects.map(s => marksSubjectHTML(_subjectMarks(_marksData, s.name), s.name, s.color || "#8c9ae0")).join("");
+  marksPersist();
   subjects.forEach(s => recomputeSubject(s.name));
 }
 
@@ -1660,8 +1696,7 @@ function marksSubjectHTML(m, subj, color) {
 }
 
 function recomputeSubject(subj) {
-  const data = _marksLoad();
-  const m = data[subj];
+  const m = _marksData[subj];
   if (!m) return;
   const sg = _slug(subj);
   let internal = 0;
@@ -1685,9 +1720,8 @@ function recomputeSubject(subj) {
 }
 
 function marksInput(el) {
-  const data = _marksLoad();
   const subj = el.dataset.subject, kind = el.dataset.kind, idx = el.dataset.idx, v = el.value;
-  const m = _subjectMarks(data, subj);
+  const m = _subjectMarks(_marksData, subj);
   if (kind === "task-mark") m.tasks[idx].mark = v;
   else if (kind === "task-weight") m.tasks[idx].weight = v;
   else if (kind === "goal") m.goal = v;
@@ -1699,14 +1733,44 @@ function marksInput(el) {
   else if (kind === "part-name") m.parts[idx].name = v;
   else if (kind === "part-possible") m.parts[idx].possible = v;
   else if (kind === "part-got") m.parts[idx].got = v;
-  _marksSave(data);
+  marksPersist();
   recomputeSubject(subj);
 }
 
-function marksAddTask(subj) { const d = _marksLoad(); _subjectMarks(d, subj).tasks.push({ mark: "", weight: "" }); _marksSave(d); loadMarks(); }
-function marksDelTask(subj) { const d = _marksLoad(); const t = _subjectMarks(d, subj).tasks; if (t.length > 1) t.pop(); _marksSave(d); loadMarks(); }
-function marksAddPart(subj) { const d = _marksLoad(); _subjectMarks(d, subj).parts.push({ name: "", possible: "", got: "" }); _marksSave(d); loadMarks(); }
-function marksDelPart(subj) { const d = _marksLoad(); const p = _subjectMarks(d, subj).parts; if (p.length) p.pop(); _marksSave(d); loadMarks(); }
+// Arrow-key / Enter navigation between marks cells
+function marksKeyNav(e) {
+  const el = e.target;
+  if (!el.classList || !el.classList.contains("marks-cell")) return;
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(e.key)) return;
+  const cell = el.closest("td,th"), row = el.closest("tr"), table = el.closest("table");
+  if (!cell || !row || !table) return;
+  const col = cell.cellIndex;
+  const rows = Array.from(table.rows);
+  const ri = rows.indexOf(row);
+  const focusCell = (c) => {
+    const inp = c && c.querySelector("input.marks-cell");
+    if (inp) { inp.focus(); inp.select(); return true; }
+    return false;
+  };
+  const vert = (dir) => {
+    for (let r = ri + dir; r >= 0 && r < rows.length; r += dir) if (focusCell(rows[r].cells[col])) return true;
+    return false;
+  };
+  const horiz = (dir) => {
+    const cells = Array.from(row.cells);
+    for (let i = col + dir; i >= 0 && i < cells.length; i += dir) if (focusCell(cells[i])) return true;
+    return false;
+  };
+  if (e.key === "ArrowUp") { if (vert(-1)) e.preventDefault(); }
+  else if (e.key === "ArrowDown" || e.key === "Enter") { if (vert(1)) e.preventDefault(); }
+  else if (e.key === "ArrowLeft") { if (el.selectionStart === 0 && el.selectionEnd === 0 && horiz(-1)) e.preventDefault(); }
+  else if (e.key === "ArrowRight") { const end = el.value.length; if (el.selectionStart === end && el.selectionEnd === end && horiz(1)) e.preventDefault(); }
+}
+
+function marksAddTask(subj) { _subjectMarks(_marksData, subj).tasks.push({ mark: "", weight: "" }); renderMarks(); }
+function marksDelTask(subj) { const t = _subjectMarks(_marksData, subj).tasks; if (t.length > 1) t.pop(); renderMarks(); }
+function marksAddPart(subj) { _subjectMarks(_marksData, subj).parts.push({ name: "", possible: "", got: "" }); renderMarks(); }
+function marksDelPart(subj) { const p = _subjectMarks(_marksData, subj).parts; if (p.length) p.pop(); renderMarks(); }
 
 async function importCsv() {
   const btn = document.getElementById("import-csv-btn");

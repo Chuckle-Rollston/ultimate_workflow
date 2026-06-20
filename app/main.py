@@ -436,6 +436,29 @@ async def put_tracker(subject: str, payload: dict):
     return {"ok": True}
 
 
+# ── Marks ─────────────────────────────────────────────────────────
+
+@app.get("/api/marks")
+async def get_marks():
+    async with aiosqlite.connect(get_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        row = await db.execute_fetchall("SELECT data_json FROM marks_data WHERE key = 'all'")
+        return {"data": _json.loads(row[0]["data_json"]) if row else {}}
+
+
+@app.put("/api/marks")
+async def put_marks(payload: dict):
+    blob = _json.dumps(payload)
+    async with aiosqlite.connect(get_db_path()) as db:
+        await db.execute(
+            "INSERT INTO marks_data (key, data_json, updated_at) VALUES ('all', ?, CURRENT_TIMESTAMP) "
+            "ON CONFLICT(key) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP",
+            (blob,),
+        )
+        await db.commit()
+    return {"ok": True}
+
+
 # ── Assessments ───────────────────────────────────────────────────
 
 class Assessment(BaseModel):
@@ -536,9 +559,11 @@ async def upsert_goal(g: Goal):
 class SessionStart(BaseModel):
     subject: str
     topic: str = ""
+    started_at: str = ""
 
 class SessionStop(BaseModel):
     session_id: int
+    ended_at: str = ""
 
 class SessionLog(BaseModel):
     subject: str
@@ -583,7 +608,8 @@ async def get_active_session():
 
 @app.post("/api/sessions/start")
 async def start_session(s: SessionStart):
-    now = datetime.now(timezone.utc).isoformat()
+    # client sends the wall-clock time of the moment Start was pressed
+    now = s.started_at or datetime.now(timezone.utc).isoformat()
     async with aiosqlite.connect(get_db_path()) as db:
         await db.execute(
             "UPDATE study_sessions SET ended_at = started_at, duration_mins = 0 WHERE ended_at IS NULL"
@@ -606,7 +632,7 @@ async def stop_session(s: SessionStop):
         if not rows:
             raise HTTPException(404, "Session not found")
         started = datetime.fromisoformat(rows[0]["started_at"])
-        ended = datetime.now(timezone.utc)
+        ended = datetime.fromisoformat(s.ended_at) if s.ended_at else datetime.now(timezone.utc)
         duration = (ended - started).total_seconds() / 60
         rows2 = await db.execute_fetchall(
             "SELECT subject FROM study_sessions WHERE id = ?", (s.session_id,)
