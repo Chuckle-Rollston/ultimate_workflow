@@ -12,6 +12,31 @@ COL_MAP: dict[str, str] = _cfg["column_map"]
 SUBJECT_COLS = list(COL_MAP.keys())
 
 
+def _col_to_subject(col: str) -> str:
+    """CSV column header -> subject display name. Uses the user's editable map
+    first, then config, then humanises unknowns (e.g. 'biology' -> 'Biology')
+    so a log from another setup still imports instead of being dropped."""
+    from .subjects import col_to_name
+    m = col_to_name()
+    if col in m:
+        return m[col]
+    if col in COL_MAP:
+        return COL_MAP[col]
+    return col.replace("_", " ").strip().title()
+
+
+def _subject_to_col(subject: str) -> str:
+    """Subject display name -> CSV column header (inverse of _col_to_subject)."""
+    from .subjects import name_to_col
+    m = name_to_col()
+    if subject in m:
+        return m[subject]
+    for k, v in COL_MAP.items():
+        if v == subject:
+            return k
+    return subject.strip().lower().replace(" ", "_")
+
+
 def _parse_started_at(date_str: str, time_str: str) -> str:
     try:
         dt = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
@@ -28,11 +53,15 @@ def _csv_key(date_str: str, time_str: str, col: str) -> str:
     return f"{date_str}|{time_str}|{col}"
 
 
-async def import_csv() -> dict:
+async def import_csv(replace: bool = False) -> dict:
     if not CSV_PATH.exists():
         return {"error": f"CSV not found at {CSV_PATH}"}
 
     async with aiosqlite.connect(get_db_path()) as db:
+        if replace:
+            # wipe all existing study sessions so the DB reflects only this CSV
+            await db.execute("DELETE FROM study_sessions")
+            await db.commit()
         db.row_factory = aiosqlite.Row
         existing = await db.execute_fetchall(
             "SELECT started_at, subject FROM study_sessions WHERE is_manual = 0"
@@ -47,16 +76,21 @@ async def import_csv() -> dict:
 
     with open(CSV_PATH, newline="") as f:
         reader = csv.DictReader(f)
+        header = reader.fieldnames or []
+        # Import whatever subject columns the file actually has, not just the
+        # ones in config — so logs from other setups (e.g. a 'biology' column)
+        # come in too, mapped to a sensible subject name.
+        data_cols = [c for c in header if c not in ("date", "start_time")]
         for row in reader:
-            date_str = row.get("date", "").strip()
-            time_str = row.get("start_time", "").strip()
+            date_str = (row.get("date") or "").strip()
+            time_str = (row.get("start_time") or "").strip()
             if not date_str or not time_str:
                 continue
 
             started_at = _parse_started_at(date_str, time_str)
 
-            for col in SUBJECT_COLS:
-                raw = row.get(col, "0").strip()
+            for col in data_cols:
+                raw = (row.get(col) or "0").strip()
                 try:
                     hours = float(raw)
                 except ValueError:
@@ -64,7 +98,7 @@ async def import_csv() -> dict:
                 if hours <= 0:
                     continue
 
-                subject = COL_MAP[col]
+                subject = _col_to_subject(col)
                 key = f"{started_at}|{subject}"
                 if key in existing_keys:
                     skipped += 1
@@ -93,10 +127,7 @@ async def import_csv() -> dict:
 
 
 def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
-    reverse_map = {v: k for k, v in COL_MAP.items()}
-    col = reverse_map.get(subject)
-    if not col:
-        return
+    col = _subject_to_col(subject)
 
     try:
         dt = datetime.fromisoformat(started_at)
@@ -106,15 +137,35 @@ def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
         return
 
     hours = round(duration_mins / 60, 4)
-    row = {"date": date_str, "start_time": time_str}
-    for c in SUBJECT_COLS:
-        row[c] = hours if c == col else 0.0
 
-    fieldnames = ["date", "start_time"] + SUBJECT_COLS
-    new_file = not CSV_PATH.exists()
+    # Align to the columns the file already has, so we never misalign a log
+    # that came from a different setup. Add a column if this subject is new.
+    rows: list[dict] = []
+    data_cols = list(SUBJECT_COLS)
+    if CSV_PATH.exists():
+        with open(CSV_PATH, newline="") as f:
+            reader = csv.DictReader(f)
+            hdr = reader.fieldnames or []
+            if hdr[:2] == ["date", "start_time"]:
+                data_cols = list(hdr[2:])
+                rows = list(reader)
+    if col not in data_cols:
+        data_cols.append(col)
+
+    new_row = {"date": date_str, "start_time": time_str}
+    for c in data_cols:
+        new_row[c] = hours if c == col else 0.0
+    rows.append(new_row)
+
+    fieldnames = ["date", "start_time"] + data_cols
     CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CSV_PATH, "a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        if new_file:
-            writer.writeheader()
-        writer.writerow(row)
+    # Rewrite the whole file so a newly-added column is backfilled consistently.
+    with open(CSV_PATH, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        for r in rows:
+            out = {"date": r.get("date", ""), "start_time": r.get("start_time", "")}
+            for c in data_cols:
+                val = r.get(c)
+                out[c] = val if val not in (None, "") else 0.0
+            writer.writerow(out)

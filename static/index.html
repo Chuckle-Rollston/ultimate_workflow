@@ -86,9 +86,25 @@
           <div id="dash-assessments" class="space-y-2"></div>
         </div>
       </div>
-      <div class="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <!-- subject cards injected by JS -->
+      <!-- subject cards injected by JS; grid auto-fits however many subjects exist -->
+      <div class="grid gap-4 mb-6" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">
         <div id="subject-cards" class="contents"></div>
+      </div>
+
+      <!-- Subjects editor: map CSV columns to subject names + colours -->
+      <div class="card">
+        <div class="flex items-center justify-between mb-1">
+          <h3 class="section-title mb-0">Subjects</h3>
+          <div class="flex gap-2">
+            <button onclick="subjDetectColumns()" class="btn-secondary text-xs">Detect CSV Columns</button>
+            <button onclick="subjAddRow()" class="btn-secondary text-xs">+ Subject</button>
+            <button onclick="saveSubjects()" id="subj-save-btn" class="btn-primary text-xs">Save</button>
+          </div>
+        </div>
+        <p class="text-xs mb-3" style="color:var(--ink-faint)">Give each CSV column a subject name and colour. These names are used everywhere (timer, marks, charts). Renaming migrates existing data.</p>
+        <div class="overflow-x-auto">
+          <table class="marks-table" id="subjects-table"></table>
+        </div>
       </div>
     </div>
 
@@ -197,7 +213,10 @@
     <div id="view-timer" class="view hidden p-6">
       <div class="flex items-center justify-between mb-6">
         <h2 class="text-2xl font-bold">Study Timer</h2>
-        <button onclick="importCsv()" id="import-csv-btn" class="btn-secondary text-xs">Import CSV History</button>
+        <div class="flex gap-2">
+          <button onclick="importCsv(false)" id="import-csv-btn" class="btn-secondary text-xs">Import CSV History</button>
+          <button onclick="importCsv(true)" id="replace-csv-btn" class="btn-secondary text-xs">Replace from CSV</button>
+        </div>
       </div>
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
@@ -296,17 +315,12 @@
     <div id="view-trackers" class="view hidden p-6">
       <div class="flex items-center justify-between mb-6">
         <h2 class="text-2xl font-bold">Subject Trackers</h2>
-        <span class="text-xs text-gray-500">Log paper scores per topic — saves locally to your browser</span>
+        <span class="text-xs text-gray-500">Track topics per subject · use Edit inside a tracker to add/rename topics</span>
       </div>
-      <div id="tracker-tabs" class="flex gap-2 mb-4 flex-wrap">
-        <button onclick="loadTracker('ext1')"      class="tracker-tab btn-secondary text-xs" data-tracker="ext1">Math Ext 1</button>
-        <button onclick="loadTracker('ext2')"      class="tracker-tab btn-secondary text-xs" data-tracker="ext2">Math Ext 2</button>
-        <button onclick="loadTracker('physics')"   class="tracker-tab btn-secondary text-xs" data-tracker="physics">Physics</button>
-        <button onclick="loadTracker('english')"   class="tracker-tab btn-secondary text-xs" data-tracker="english">English</button>
-        <button onclick="loadTracker('economics')" class="tracker-tab btn-secondary text-xs" data-tracker="economics">Economics</button>
-      </div>
-      <iframe id="tracker-frame" src="/static/loggers/ext1.html?v=2026-05-06-4"
-              style="width:100%;height:calc(100vh - 200px);border:1px solid #1f2937;border-radius:8px;background:#1c1c1e"></iframe>
+      <!-- tabs generated from the user's subjects -->
+      <div id="tracker-tabs" class="flex gap-2 mb-4 flex-wrap"></div>
+      <iframe id="tracker-frame" src="about:blank"
+              style="width:100%;height:calc(100vh - 200px);border:1px solid var(--line);background:var(--canvas)"></iframe>
     </div>
 
     <!-- Marks -->
@@ -385,6 +399,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

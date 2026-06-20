@@ -30,6 +30,7 @@ csv:
   path: "data/study_log.csv"
   column_map:
     english: "English"
+    math_adv: "Math Advanced"
     math_ext1: "Math Ext 1"
     math_ext2: "Math Ext 2"
     physics: "Physics"

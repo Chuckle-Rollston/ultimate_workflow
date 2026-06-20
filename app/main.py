@@ -436,6 +436,78 @@ async def put_tracker(subject: str, payload: dict):
     return {"ok": True}
 
 
+# ── Subjects (editable map) ───────────────────────────────────────
+
+@app.get("/api/subjects-config")
+async def get_subjects_config():
+    from .subjects import get_subject_map
+    return {"subjects": get_subject_map()}
+
+
+@app.put("/api/subjects-config")
+async def put_subjects_config(payload: dict):
+    from .subjects import get_subject_map, save_subject_map
+    items = payload.get("subjects", [])
+    # normalise
+    cleaned = []
+    for it in items:
+        name = (it.get("name") or "").strip()
+        if not name:
+            continue
+        cleaned.append({
+            "col": (it.get("col") or "").strip(),
+            "name": name,
+            "color": (it.get("color") or "#8c9ae0").strip(),
+        })
+
+    # detect renames by matching CSV column, and migrate existing data
+    old = {it["col"]: it["name"] for it in get_subject_map() if it.get("col")}
+    renames = []
+    for it in cleaned:
+        col = it["col"]
+        if col and col in old and old[col] != it["name"]:
+            renames.append((old[col], it["name"]))
+
+    if renames:
+        async with aiosqlite.connect(get_db_path()) as db:
+            for old_name, new_name in renames:
+                await db.execute(
+                    "UPDATE study_sessions SET subject = ? WHERE subject = ?",
+                    (new_name, old_name),
+                )
+            await db.commit()
+        # migrate marks_data keys too
+        async with aiosqlite.connect(get_db_path()) as db:
+            db.row_factory = aiosqlite.Row
+            row = await db.execute_fetchall("SELECT data_json FROM marks_data WHERE key = 'all'")
+            if row:
+                data = _json.loads(row[0]["data_json"])
+                for old_name, new_name in renames:
+                    if old_name in data and new_name not in data:
+                        data[new_name] = data.pop(old_name)
+                await db.execute(
+                    "INSERT INTO marks_data (key, data_json, updated_at) VALUES ('all', ?, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(key) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP",
+                    (_json.dumps(data),),
+                )
+                await db.commit()
+
+    save_subject_map(cleaned)
+    return {"ok": True, "renamed": len(renames)}
+
+
+@app.get("/api/csv-columns")
+async def get_csv_columns():
+    """Column headers present in the current study-log CSV (minus date/start_time)."""
+    import csv as _csv
+    from .csv_sync import CSV_PATH
+    if not CSV_PATH.exists():
+        return {"columns": []}
+    with open(CSV_PATH, newline="") as f:
+        header = next(_csv.reader(f), [])
+    return {"columns": [c for c in header if c not in ("date", "start_time")]}
+
+
 # ── Marks ─────────────────────────────────────────────────────────
 
 @app.get("/api/marks")
@@ -710,5 +782,5 @@ async def session_stats():
 
 
 @app.post("/api/sessions/import-csv")
-async def import_csv_endpoint():
-    return await import_csv()
+async def import_csv_endpoint(replace: bool = False):
+    return await import_csv(replace)

@@ -1,18 +1,12 @@
 // ── State ─────────────────────────────────────────────────────────
 let subjects = [];
+let subjectMap = [];          // [{col, name, color}] — editable source of truth
 let allNotes = [];
 let currentNoteId = null;
 let currentPaperId = null;
 
-// Dell 1996 ribbon-card tint family — one per product (subject) line
-const SUBJECT_COLORS = {
-  "Math Ext 1": "#8c9ae0",   // periwinkle
-  "Math Ext 2": "#9ab6c8",   // sky
-  "Physics": "#d77a7a",      // salmon
-  "Economics": "#b3bd95",    // sage
-  "English": "#e6915d",      // peach
-  "Math Advanced": "#8e8a25",// olive
-};
+// Subject -> colour, rebuilt from the editable subject map (see loadConfig)
+let SUBJECT_COLORS = {};
 
 // ── Init ──────────────────────────────────────────────────────────
 window.addEventListener("DOMContentLoaded", async () => {
@@ -39,8 +33,16 @@ function toggleTheme() {
 }
 
 async function loadConfig() {
-  const res = await api("/api/config");
-  subjects = res.subjects || [];
+  // The editable subject map is the source of truth for names + colours.
+  const sc = await api("/api/subjects-config");
+  applySubjectMap(sc.subjects || []);
+}
+
+function applySubjectMap(map) {
+  subjectMap = map;
+  subjects = subjectMap.map(s => ({ name: s.name, color: s.color, col: s.col }));
+  SUBJECT_COLORS = {};
+  subjects.forEach(s => { SUBJECT_COLORS[s.name] = s.color; });
   populateSubjectSelects();
 }
 
@@ -52,12 +54,16 @@ function populateSubjectSelects() {
   selects.forEach(id => {
     const el = document.getElementById(id);
     if (!el) return;
+    const prev = el.value;
+    // keep any placeholder option (value=""), drop previously-added subjects
+    [...el.options].forEach(o => { if (o.value !== "") el.removeChild(o); });
     subjects.forEach(s => {
       const opt = document.createElement("option");
       opt.value = s.name;
       opt.textContent = s.name;
       el.appendChild(opt);
     });
+    if ([...el.options].some(o => o.value === prev)) el.value = prev;
   });
 }
 
@@ -67,6 +73,7 @@ function showView(name) {
   document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
   document.getElementById(`view-${name}`)?.classList.remove("hidden");
   document.querySelector(`[data-view="${name}"]`)?.classList.add("active");
+  window._currentView = name;
 
   const loaders = {
     dashboard: loadDashboard,
@@ -76,23 +83,47 @@ function showView(name) {
     assessments: loadAssessments,
     goals: loadGoals,
     timer: loadTimerView,
-    trackers: () => loadTracker(window._currentTracker || "ext1"),
+    trackers: loadTrackerTabs,
     marks: loadMarks,
   };
   loaders[name]?.();
 }
 
-const TRACKER_LOGGER_VERSION = "2026-06-19-dell";
+const TRACKER_LOGGER_VERSION = "2026-06-20-dyn";
 
-function loadTracker(name) {
-  window._currentTracker = name;
+// Known subjects (keyed by stable CSV column) -> their bespoke syllabus logger.
+const COL_TO_LOGGER = { math_ext1: "ext1", math_ext2: "ext2", physics: "physics", english: "english", economics: "economics" };
+
+// Resolve a subject to its tracker page spec (bespoke if available, else the generic editable one)
+function trackerForSubject(s) {
+  const bespoke = COL_TO_LOGGER[s.col];
+  if (bespoke) return `${bespoke}.html`;
+  const slug = (s.col || s.name).toLowerCase().replace(/[^a-z0-9_]/g, "_") || "subject";
+  return `generic.html?subject=${encodeURIComponent(slug)}&name=${encodeURIComponent(s.name)}`;
+}
+
+// Build the tab bar from the user's subjects, then show one
+function loadTrackerTabs() {
+  const host = document.getElementById("tracker-tabs");
+  if (!host) return;
+  if (!subjects.length) { host.innerHTML = `<span class="text-xs text-gray-500">No subjects — add some in the Dashboard.</span>`; return; }
+  host.innerHTML = subjects.map(s => {
+    const spec = trackerForSubject(s);
+    return `<button class="tracker-tab btn-secondary text-xs" data-spec="${spec.replace(/"/g, "&quot;")}">${_esc(s.name)}</button>`;
+  }).join("");
+  const specs = subjects.map(trackerForSubject);
+  const current = specs.includes(window._currentTracker) ? window._currentTracker : specs[0];
+  loadTracker(current);
+}
+
+function loadTracker(spec) {
+  window._currentTracker = spec;
   const frame = document.getElementById("tracker-frame");
-  const desiredSrc = `/static/loggers/${name}.html?v=${TRACKER_LOGGER_VERSION}`;
-  if (frame && frame.getAttribute("src") !== desiredSrc) {
-    frame.src = desiredSrc;
-  }
+  const sep = spec.includes("?") ? "&" : "?";
+  const desiredSrc = `/static/loggers/${spec}${sep}v=${TRACKER_LOGGER_VERSION}`;
+  if (frame && frame.getAttribute("src") !== desiredSrc) frame.src = desiredSrc;
   document.querySelectorAll(".tracker-tab").forEach(b => {
-    const active = b.dataset.tracker === name;
+    const active = b.dataset.spec === spec;
     b.classList.toggle("btn-primary", active);
     b.classList.toggle("btn-secondary", !active);
   });
@@ -102,7 +133,7 @@ window.loadTracker = loadTracker;
 // Event delegation as a safety net (works even if inline onclick is stripped)
 document.addEventListener("click", (e) => {
   const btn = e.target.closest(".tracker-tab");
-  if (btn && btn.dataset.tracker) loadTracker(btn.dataset.tracker);
+  if (btn && btn.dataset.spec) loadTracker(btn.dataset.spec);
 });
 
 // ── API ───────────────────────────────────────────────────────────
@@ -254,7 +285,80 @@ function pollAiStatus() {
 
 // ── Dashboard ─────────────────────────────────────────────────────
 async function loadDashboard() {
+  renderSubjectsEditor();
   await Promise.all([loadDashPlan(), loadDashAssessments(), loadSubjectCards()]);
+}
+
+// ── Subjects editor ───────────────────────────────────────────────
+let _subjEdit = [];
+
+function renderSubjectsEditor() {
+  if (!document.getElementById("subjects-table")) return;
+  _subjEdit = subjectMap.map(s => ({ ...s }));
+  drawSubjectsTable();
+}
+
+function drawSubjectsTable() {
+  const tbl = document.getElementById("subjects-table");
+  if (!tbl) return;
+  const esc = v => String(v == null ? "" : v).replace(/"/g, "&quot;");
+  let html = `<tr><th class="rowlabel">CSV Column</th><th class="rowlabel">Subject Name</th><th>Colour</th><th></th></tr>`;
+  html += _subjEdit.map((s, i) => `<tr>
+    <td><input class="marks-cell" style="text-align:left" value="${esc(s.col)}" oninput="subjEditField(${i},'col',this.value)" placeholder="e.g. math_ext1"></td>
+    <td><input class="marks-cell" style="text-align:left" value="${esc(s.name)}" oninput="subjEditField(${i},'name',this.value)" placeholder="e.g. Math Ext 1"></td>
+    <td style="text-align:center"><input type="color" value="${esc(s.color || '#8c9ae0')}" oninput="subjEditField(${i},'color',this.value)" style="width:36px;height:24px;padding:0;border:1px solid var(--line);background:none;cursor:pointer"></td>
+    <td style="text-align:center"><button onclick="subjDelRow(${i})" class="text-gray-600 hover:text-red-500" title="Remove">✕</button></td>
+  </tr>`).join("");
+  tbl.innerHTML = html;
+}
+
+function subjEditField(i, field, val) { if (_subjEdit[i]) _subjEdit[i][field] = val; }
+function subjAddRow() { _subjEdit.push({ col: "", name: "", color: "#8c9ae0" }); drawSubjectsTable(); }
+function subjDelRow(i) { _subjEdit.splice(i, 1); drawSubjectsTable(); }
+
+async function subjDetectColumns() {
+  try {
+    const res = await api("/api/csv-columns");
+    const cols = res.columns || [];
+    const colSet = new Set(cols);
+    // keep manual subjects (no column) and columns still in the CSV; drop stale ones
+    const kept = _subjEdit.filter(s => !s.col || colSet.has(s.col));
+    const removed = _subjEdit.length - kept.length;
+    const have = new Set(kept.map(s => s.col).filter(Boolean));
+    let added = 0;
+    cols.forEach(c => {
+      if (!have.has(c)) {
+        kept.push({ col: c, name: c.replace(/_/g, " ").replace(/\b\w/g, m => m.toUpperCase()), color: "#8c9ae0" });
+        added++;
+      }
+    });
+    _subjEdit = kept;
+    drawSubjectsTable();
+    showToast(`Synced to CSV — ${added} added, ${removed} removed (Save to apply)`);
+  } catch (e) { alert("Could not read CSV columns: " + e.message); }
+}
+
+async function saveSubjects() {
+  const btn = document.getElementById("subj-save-btn");
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "Saving...";
+  try {
+    const items = _subjEdit.filter(s => (s.name || "").trim());
+    const res = await api("/api/subjects-config", "PUT", { subjects: items });
+    const sc = await api("/api/subjects-config");
+    applySubjectMap(sc.subjects || []);
+    renderSubjectsEditor();
+    loadSubjectCards();
+    // refresh whatever subject-displaying view is open so renamed subjects show at once
+    if (window._currentView === "timer") loadTimerView();
+    else if (window._currentView === "marks") loadMarks();
+    else if (window._currentView === "trackers") loadTrackerTabs();
+    showToast(res.renamed ? `Saved — migrated ${res.renamed} renamed subject(s)` : "Subjects saved");
+  } catch (e) {
+    alert("Error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = orig;
+  }
 }
 
 async function loadDashPlan() {
@@ -1772,20 +1876,26 @@ function marksDelTask(subj) { const t = _subjectMarks(_marksData, subj).tasks; i
 function marksAddPart(subj) { _subjectMarks(_marksData, subj).parts.push({ name: "", possible: "", got: "" }); renderMarks(); }
 function marksDelPart(subj) { const p = _subjectMarks(_marksData, subj).parts; if (p.length) p.pop(); renderMarks(); }
 
-async function importCsv() {
-  const btn = document.getElementById("import-csv-btn");
-  btn.textContent = "Importing...";
-  btn.disabled = true;
+async function importCsv(replace = false) {
+  if (replace && !confirm("Replace ALL study sessions with the current CSV?\n\nThis deletes every existing timer/logged/imported session and loads the CSV fresh — use this when swapping in someone else's study log.")) return;
+  const btnId = replace ? "replace-csv-btn" : "import-csv-btn";
+  const btn = document.getElementById(btnId);
+  const orig = btn.textContent;
+  btn.textContent = replace ? "Replacing..." : "Importing...";
+  document.getElementById("import-csv-btn").disabled = true;
+  document.getElementById("replace-csv-btn").disabled = true;
   try {
-    const res = await api("/api/sessions/import-csv", "POST");
+    const res = await api("/api/sessions/import-csv" + (replace ? "?replace=true" : ""), "POST");
     if (res.error) { alert(`Error: ${res.error}`); return; }
+    _selectedSubject = null;
     await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
-    showToast(`Imported ${res.added} sessions (${res.skipped} already existed)`);
+    showToast(replace ? `Replaced — loaded ${res.added} sessions from CSV` : `Imported ${res.added} sessions (${res.skipped} already existed)`);
   } catch (e) {
     alert(`Error: ${e.message}`);
   } finally {
-    btn.textContent = "Import CSV History";
-    btn.disabled = false;
+    btn.textContent = orig;
+    document.getElementById("import-csv-btn").disabled = false;
+    document.getElementById("replace-csv-btn").disabled = false;
   }
 }
 
