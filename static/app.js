@@ -1529,7 +1529,12 @@ function attachCrosshairs(root) {
       xt.setAttribute("x", tx); xt.setAttribute("y", ty); xt.setAttribute("text-anchor", anchor);
       xt.textContent = fmtX(dataX);
       yt.setAttribute("x", tx); yt.setAttribute("y", ty + 14); yt.setAttribute("text-anchor", anchor);
-      yt.textContent = (Math.round(dataY * 10) / 10) + yunit;
+      if (yunit === "h") {
+        const totalMin = Math.max(0, Math.round(dataY * 60));   // hours → H:MM (e.g. 3.4h → "3:24")
+        yt.textContent = `${Math.floor(totalMin / 60)}:${String(totalMin % 60).padStart(2, "0")}`;
+      } else {
+        yt.textContent = (Math.round(dataY * 10) / 10) + yunit;
+      }
     };
     svg.addEventListener("mousemove", move);
     svg.addEventListener("mouseleave", () => { grp.style.display = "none"; });
@@ -1623,19 +1628,58 @@ function barChartSVG(opts) {
   return g + chair.group + "</svg>";
 }
 
-let _chartSessions = [];
-
-function showSessionsAtHour(hour) {
-  const el = document.getElementById("avgtime-detail");
-  if (!el) return;
-  const matches = _chartSessions
-    .filter(s => new Date(s.started_at).getUTCHours() === hour)
-    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
-  const hh = `${String(hour).padStart(2, "0")}:00`;
-  if (!matches.length) {
-    el.innerHTML = `<p class="text-gray-500 text-sm">No sessions started in the ${hh} hour.</p>`;
-    return;
+// Advanced stats: average session length across every (weekday, hour) slot —
+// 168 bars, Mon 00:00 → Sun 23:00. Day-shaded blocks + weekday labels; the
+// shared crosshair reads the exact slot + value on hover.
+function weekHourChartSVG(opts) {
+  const W = 1120, H = 400, m = { l: 64, r: 24, t: 18, b: 56 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const bars = opts.bars || [];
+  if (!bars.length) return `<p class="text-gray-500 text-sm">No data yet.</p>`;
+  const yT = _niceTicks(0, Math.max(...bars.map(b => b.value)), 6);
+  const sy = y => m.t + ph - (y / yT.hi) * ph;
+  const bw = pw / bars.length;
+  const DOW = opts.dayLabels || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: 0, xmax: bars.length, yhi: yT.hi, xtype: "band", yunit: opts.yunit || "h", labels: bars.map(b => b.label) });
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif"${chair.attrs}>`;
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
+  // alternate day-block shading to separate the seven days visually
+  for (let d = 1; d < 7; d += 2) g += `<rect x="${(m.l + d * 24 * bw).toFixed(1)}" y="${m.t}" width="${(24 * bw).toFixed(1)}" height="${ph}" fill="#f5f5f2"/>`;
+  yT.ticks.forEach(t => {
+    const y = sy(t);
+    g += `<line x1="${m.l}" y1="${y}" x2="${m.l + pw}" y2="${y}" stroke="#e6e6e6" stroke-width="1"/>`;
+    g += `<line x1="${m.l - 4}" y1="${y}" x2="${m.l}" y2="${y}" stroke="#333" stroke-width="1"/>`;
+    g += `<text x="${m.l - 8}" y="${y + 3.5}" text-anchor="end" font-size="11" fill="#333">${_fmtNum(t)}</text>`;
+  });
+  bars.forEach((b, i) => {
+    if (b.value <= 0) return;
+    const x = m.l + i * bw + bw * 0.08, w = bw * 0.84, y = sy(b.value);
+    const click = opts.barClick != null && b.key != null ? ` onclick="${opts.barClick}(${b.key})" style="cursor:pointer"` : "";
+    g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(2)}" height="${(m.t + ph - y).toFixed(1)}" fill="${opts.color || "#8c9ae0"}"${click}/>`;
+    // full-height transparent hit target for easier clicking on the thin bars
+    if (click) g += `<rect x="${(m.l + i * bw).toFixed(1)}" y="${m.t}" width="${bw.toFixed(2)}" height="${ph}" fill="transparent"${click}/>`;
+  });
+  // day separators + weekday labels centered under each 24-hour block
+  for (let d = 0; d < 7; d++) {
+    if (d > 0) { const xs = m.l + d * 24 * bw; g += `<line x1="${xs.toFixed(1)}" y1="${m.t}" x2="${xs.toFixed(1)}" y2="${m.t + ph}" stroke="#cfcfcf" stroke-width="1"/>`; }
+    g += `<text x="${(m.l + (d * 24 + 12) * bw).toFixed(1)}" y="${m.t + ph + 18}" text-anchor="middle" font-size="11" font-weight="700" fill="#333">${DOW[d]}</text>`;
   }
+  g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
+  if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
+  if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
+  return g + chair.group + "</svg>";
+}
+
+let _chartSessions = [];
+let _advancedStatsOpen = false;   // Advanced Stats panel visibility (this page load only)
+let _weekHourBars = null;         // cached [{key,day,hour,label,value}] for the weekday×hour chart
+
+// Shared drill-down panel for the by-hour and by-day+hour charts: lists the
+// matching sessions with a count + average into the given detail element.
+function _renderSessionDetail(elId, heading, emptyText, matches) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!matches.length) { el.innerHTML = `<p class="text-gray-500 text-sm">${emptyText}</p>`; return; }
   const avg = (matches.reduce((t, s) => t + s.duration_mins, 0) / matches.length / 60).toFixed(2);
   const rows = matches.map(s => {
     const color = SUBJECT_COLORS[s.subject] || "#6366f1";
@@ -1654,10 +1698,58 @@ function showSessionsAtHour(hour) {
     </div>`;
   }).join("");
   el.innerHTML = `<div class="flex items-center justify-between mb-2">
-      <h4 class="text-sm font-semibold">Sessions starting in the ${hh} hour · ${matches.length} session${matches.length === 1 ? "" : "s"} · avg ${avg}h</h4>
-      <button onclick="document.getElementById('avgtime-detail').innerHTML=''" class="text-gray-500 hover:text-red-500 text-xs">clear ✕</button>
+      <h4 class="text-sm font-semibold">${heading} · ${matches.length} session${matches.length === 1 ? "" : "s"} · avg ${avg}h</h4>
+      <button onclick="document.getElementById('${elId}').innerHTML=''" class="text-gray-500 hover:text-red-500 text-xs">clear ✕</button>
     </div>
     <div class="space-y-1.5 max-h-80 overflow-y-auto">${rows}</div>`;
+}
+
+function showSessionsAtHour(hour) {
+  const hh = `${String(hour).padStart(2, "0")}:00`;
+  const matches = _chartSessions
+    .filter(s => new Date(s.started_at).getUTCHours() === hour)
+    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  _renderSessionDetail("avgtime-detail", `Sessions starting in the ${hh} hour`, `No sessions started in the ${hh} hour.`, matches);
+}
+
+// Bar click on the advanced weekday×hour chart. key = weekday*24 + hour (0..167),
+// weekday 0 = Monday to match the chart's Mon→Sun x-axis.
+function showSessionsAtDayHour(key) {
+  const day = Math.floor(key / 24), hour = key % 24;
+  const DOW = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const hh = `${String(hour).padStart(2, "0")}:00`;
+  const matches = _chartSessions
+    .filter(s => { const d = new Date(s.started_at); return ((d.getUTCDay() + 6) % 7) === day && d.getUTCHours() === hour; })
+    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  _renderSessionDetail("avgtime-adv-detail", `${DOW[day]} in the ${hh} hour`, `No sessions on ${DOW[day]} in the ${hh} hour.`, matches);
+}
+
+// Toggle the Advanced Stats panel (weekday×hour chart) under the by-hour chart.
+function toggleAdvancedStats() {
+  _advancedStatsOpen = !_advancedStatsOpen;
+  const host = document.getElementById("avgtime-advanced");
+  const btn = document.getElementById("avgtime-adv-btn");
+  if (host) host.style.display = _advancedStatsOpen ? "" : "none";
+  if (btn) {
+    btn.classList.toggle("btn-primary", _advancedStatsOpen);
+    btn.classList.toggle("btn-secondary", !_advancedStatsOpen);
+    btn.textContent = _advancedStatsOpen ? "Hide advanced stats" : "Advanced stats";
+  }
+  if (_advancedStatsOpen) renderAdvancedStats();
+}
+
+function renderAdvancedStats() {
+  const host = document.getElementById("avgtime-advanced");
+  if (!host) return;
+  if (!_weekHourBars || !_weekHourBars.some(b => b.value > 0)) {
+    host.innerHTML = `<p class="text-gray-500 text-sm">No completed sessions yet.</p>`;
+    return;
+  }
+  host.innerHTML =
+    `<h4 class="section-title" style="margin-bottom:0.5rem">Avg Session Length by Day &amp; Hour</h4>
+     <div class="overflow-x-auto"><div style="min-width:820px">${weekHourChartSVG({ bars: _weekHourBars, yLabel: "Avg hours / session", xLabel: "Day of week / hour of day (Mon 00:00 → Sun 23:00)", color: "#8c9ae0", barClick: "showSessionsAtDayHour" })}</div></div>
+     <div id="avgtime-adv-detail" class="mt-4"></div>`;
+  attachCrosshairs(host);
 }
 
 // bars: [{ x, value }] (time-positioned)  series: [{ name, color, points:[{x,y}], lw, dash }]
@@ -1810,6 +1902,7 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
     if (!liveOnly) {
       if (!sessions.length) {
         avgHost.innerHTML = "";
+        _weekHourBars = null;
       } else {
         const buckets = {};
         sessions.forEach(s => {
@@ -1829,7 +1922,23 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
           });
         }
         avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#8c9ae0", barClick: "showSessionsAtHour" });
+
+        // Advanced stats data: avg session length in each of the 168 (weekday, hour)
+        // slots, weekday 0 = Monday. Same metric as above, split by day of week.
+        const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        const wh = Array.from({ length: 168 }, () => ({ sum: 0, n: 0 }));
+        sessions.forEach(s => {
+          const d = new Date(s.started_at);
+          const idx = ((d.getUTCDay() + 6) % 7) * 24 + d.getUTCHours();
+          wh[idx].sum += s.duration_mins / 60;
+          wh[idx].n += 1;
+        });
+        _weekHourBars = wh.map((b, idx) => {
+          const day = Math.floor(idx / 24), hour = idx % 24;
+          return { key: idx, day, hour, label: `${DOW[day]} ${String(hour).padStart(2, "0")}:00`, value: b.n ? +(b.sum / b.n).toFixed(2) : 0 };
+        });
       }
+      if (_advancedStatsOpen) renderAdvancedStats();   // keep the open panel in sync with fresh data
     }
 
     // Time studied per day (bars) + 7/30-day moving averages + cumulative average

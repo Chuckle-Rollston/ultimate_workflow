@@ -293,9 +293,13 @@
 
         <!-- Average session length by start time -->
         <div class="card lg:col-span-2" style="border-radius:0">
-          <h3 class="section-title">Average Session Length vs Start Time</h3>
+          <div class="flex items-center justify-between gap-3 mb-3">
+            <h3 class="section-title mb-0">Average Session Length vs Start Time</h3>
+            <button id="avgtime-adv-btn" onclick="toggleAdvancedStats()" class="btn-secondary" style="padding:0.35rem 0.75rem">Advanced stats</button>
+          </div>
           <div id="avgtime-chart" class="overflow-x-auto"></div>
           <div id="avgtime-detail" class="mt-4"></div>
+          <div id="avgtime-advanced" class="mt-5" style="display:none;border-top:1px solid var(--line);padding-top:1rem"></div>
         </div>
 
         <!-- History -->
