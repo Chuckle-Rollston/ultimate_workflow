@@ -89,7 +89,7 @@ function showView(name) {
   loaders[name]?.();
 }
 
-const TRACKER_LOGGER_VERSION = "2026-06-20-dyn";
+const TRACKER_LOGGER_VERSION = "2026-07-04-marks-pct";
 
 // Known subjects (keyed by stable CSV column) -> their bespoke syllabus logger.
 const COL_TO_LOGGER = { math_ext1: "ext1", math_ext2: "ext2", physics: "physics", english: "english", economics: "economics" };
@@ -1081,6 +1081,9 @@ async function saveGoal(subjectName) {
 let _timerInterval = null;
 let _activeSessionId = null;
 let _timerStart = null;
+let _activeSubject = null;
+let _activeTopic = "";
+let _liveChartInterval = null;   // refreshes the cumulative + daily charts once a minute while a timer runs
 
 async function dedupeCsv() {
   try {
@@ -1117,10 +1120,13 @@ async function checkActiveSession() {
       _timerStart = wallClockToLocalDate(session.started_at);
       const subj = session.subject;
       const topic = session.topic || "";
+      _activeSubject = subj;
+      _activeTopic = topic;
       document.getElementById("timer-active-label").textContent =
         `${subj}${topic ? " — " + topic : ""}`;
       setTimerRunning(true);
       startTickInterval();
+      startLiveChartRefresh();
     } else {
       setTimerRunning(false);
     }
@@ -1149,6 +1155,43 @@ function startTickInterval() {
   }, 1000);
 }
 
+// While a timer is running, redraw the charts every minute so the cumulative
+// and per-day totals grow in step with the live elapsed time.
+function startLiveChartRefresh() {
+  if (_liveChartInterval) clearInterval(_liveChartInterval);
+  _liveChartInterval = setInterval(() => {
+    if (!_activeSessionId || window._currentView !== "timer") return;
+    loadStudyCharts({ liveOnly: true });
+  }, 60000);
+}
+
+function stopLiveChartRefresh() {
+  if (_liveChartInterval) clearInterval(_liveChartInterval);
+  _liveChartInterval = null;
+}
+
+// A synthetic "completed-looking" session for the currently running timer, so
+// the live elapsed time flows into the cumulative + daily charts. Uses the same
+// wall-clock-tagged-UTC convention as stored sessions. Returns null when idle.
+function liveChartSession() {
+  if (!_activeSessionId || !_timerStart) return null;
+  const elapsedMins = (Date.now() - _timerStart.getTime()) / 60000;
+  if (elapsedMins <= 0) return null;
+  const startedISO =
+    new Date(_timerStart.getTime() - _timerStart.getTimezoneOffset() * 60000)
+      .toISOString().slice(0, 19) + "+00:00";
+  return {
+    id: "__live__",
+    subject: _activeSubject,
+    topic: _activeTopic || "",
+    duration_mins: elapsedMins,
+    started_at: startedISO,
+    ended_at: localWallClockISO(),
+    is_manual: false,
+    __live: true,
+  };
+}
+
 async function startTimer() {
   const subject = document.getElementById("timer-subject").value;
   const topic = document.getElementById("timer-topic").value.trim();
@@ -1156,11 +1199,14 @@ async function startTimer() {
   try {
     const res = await api("/api/sessions/start", "POST", { subject, topic, started_at: localWallClockISO() });
     _activeSessionId = res.session_id;
+    _activeSubject = subject;
+    _activeTopic = topic;
     _timerStart = new Date();   // real local now, for the live elapsed clock
     document.getElementById("timer-active-label").textContent =
       `${subject}${topic ? " — " + topic : ""}`;
     setTimerRunning(true);
     startTickInterval();
+    startLiveChartRefresh();
   } catch (e) {
     alert(`Error: ${e.message}`);
   }
@@ -1170,12 +1216,15 @@ async function stopTimer() {
   if (!_activeSessionId) return;
   clearInterval(_timerInterval);
   _timerInterval = null;
+  stopLiveChartRefresh();
   try {
     const res = await api("/api/sessions/stop", "POST", { session_id: _activeSessionId, ended_at: localWallClockISO() });
     const mins = res.duration_mins;
     const h = Math.floor(mins / 60);
     const m = Math.floor(mins % 60);
     _activeSessionId = null;
+    _activeSubject = null;
+    _activeTopic = "";
     _timerStart = null;
     setTimerRunning(false);
     await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
@@ -1191,12 +1240,16 @@ async function cancelTimer() {
   if (!confirm("Discard this timer session?")) return;
   clearInterval(_timerInterval);
   _timerInterval = null;
+  stopLiveChartRefresh();
   try {
     await api(`/api/sessions/${_activeSessionId}`, "DELETE");
   } catch {}
   _activeSessionId = null;
+  _activeSubject = null;
+  _activeTopic = "";
   _timerStart = null;
   setTimerRunning(false);
+  loadStudyCharts();   // drop the live session's contribution back out of the charts
 }
 
 async function logSession() {
@@ -1235,7 +1288,7 @@ async function loadTimerStats() {
       el.innerHTML = `<p class="text-gray-500 text-sm">No sessions yet.</p>`;
       return;
     }
-    el.innerHTML = stats.map(s => {
+    const cards = stats.map(s => {
       const color = SUBJECT_COLORS[s.subject] || "#8c9ae0";
       const hrs = (s.total_mins / 60).toFixed(1);
       const sel = s.subject === _selectedSubject;
@@ -1247,7 +1300,19 @@ async function loadTimerStats() {
         <p class="text-base font-bold leading-tight">${hrs}h</p>
         <p class="text-[10px]" style="color:var(--ink-faint)">${s.session_count} sessions</p>
       </div>`;
-    }).join("");
+    });
+    // Grand total across every subject — inverted card so it reads as a summary, not a filter
+    const totalMins = stats.reduce((t, s) => t + s.total_mins, 0);
+    const totalSessions = stats.reduce((t, s) => t + s.session_count, 0);
+    const totalCard = `<div title="Total time studied across all subjects"
+      class="card text-center flex-1 min-w-0"
+      style="padding:0.55rem 0.4rem;background:var(--ink);border-color:var(--ink);">
+      <div class="w-2 h-2 rounded-full mx-auto mb-1" style="background:var(--dell-red)"></div>
+      <p class="text-[11px] truncate" style="color:var(--canvas)">Total</p>
+      <p class="text-base font-bold leading-tight" style="color:var(--canvas)">${(totalMins / 60).toFixed(1)}h</p>
+      <p class="text-[10px]" style="color:var(--canvas);opacity:0.7">${totalSessions} sessions</p>
+    </div>`;
+    el.innerHTML = totalCard + cards.join("");
   } catch {}
 }
 
@@ -1398,6 +1463,79 @@ function _fmtNum(v) {
   return Math.abs(v) >= 100 ? Math.round(v).toString() : (+v.toFixed(1)).toString();
 }
 
+// Shared live mouse-crosshair overlay. Returns data-attrs to stamp on the <svg>
+// (plot geometry + data ranges) and a hidden <g> to append at the end of the SVG.
+// attachCrosshairs() reads the attrs and drives it from real-time mouse position.
+function _crosshairDefs(cfg) {
+  const q = s => String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+  const attrs =
+    ` data-ch="1" data-ml="${cfg.ml}" data-mt="${cfg.mt}" data-pw="${cfg.pw}" data-ph="${cfg.ph}"` +
+    ` data-xmin="${cfg.xmin}" data-xmax="${cfg.xmax}" data-yhi="${cfg.yhi}"` +
+    ` data-xtype="${cfg.xtype}" data-yunit="${q(cfg.yunit || "")}"` +
+    (cfg.labels ? ` data-labels="${q(JSON.stringify(cfg.labels))}"` : "");
+  const group =
+    `<g class="crosshair" pointer-events="none" style="display:none">` +
+    `<line class="ch-v" y1="${cfg.mt}" y2="${cfg.mt + cfg.ph}" stroke="#e91d2a" stroke-width="0.8" stroke-dasharray="4 3"/>` +
+    `<line class="ch-h" x1="${cfg.ml}" x2="${cfg.ml + cfg.pw}" stroke="#e91d2a" stroke-width="0.8" stroke-dasharray="4 3"/>` +
+    `<circle class="ch-dot" r="2.6" fill="#e91d2a"/>` +
+    `<text class="ch-x" font-size="11.5" stroke="#ffffff" stroke-width="3" paint-order="stroke" fill="#111" font-family="Helvetica,Arial,sans-serif"></text>` +
+    `<text class="ch-y" font-size="11.5" font-weight="700" stroke="#ffffff" stroke-width="3" paint-order="stroke" fill="#111" font-family="Helvetica,Arial,sans-serif"></text>` +
+    `</g>`;
+  return { attrs, group };
+}
+
+// Wire the mouse crosshair on every chart <svg> that carries data-ch attributes.
+// Idempotent: re-rendered charts get a fresh <svg> (re-wired); untouched ones are skipped.
+function attachCrosshairs(root) {
+  (root || document).querySelectorAll("svg[data-ch]").forEach(svg => {
+    if (svg._chOn) return;
+    svg._chOn = true;
+    const ml = +svg.dataset.ml, mt = +svg.dataset.mt, pw = +svg.dataset.pw, ph = +svg.dataset.ph;
+    const xmin = +svg.dataset.xmin, xmax = +svg.dataset.xmax, yhi = +svg.dataset.yhi;
+    const xtype = svg.dataset.xtype, yunit = svg.dataset.yunit || "";
+    let labels = null;
+    try { labels = svg.dataset.labels ? JSON.parse(svg.dataset.labels) : null; } catch {}
+    const grp = svg.querySelector(".crosshair");
+    if (!grp) return;
+    const vln = grp.querySelector(".ch-v"), hln = grp.querySelector(".ch-h"), dot = grp.querySelector(".ch-dot");
+    const xt = grp.querySelector(".ch-x"), yt = grp.querySelector(".ch-y");
+    const fmtX = dx => {
+      if (xtype === "time") return new Date(dx).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+      if (xtype === "band" && labels && labels.length) {
+        const idx = Math.max(0, Math.min(labels.length - 1, Math.floor(dx)));
+        return labels[idx];
+      }
+      return _fmtNum(dx);
+    };
+    const move = e => {
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return;
+      const pt = svg.createSVGPoint();
+      pt.x = e.clientX; pt.y = e.clientY;
+      const loc = pt.matrixTransform(ctm.inverse());
+      if (loc.x < ml || loc.x > ml + pw || loc.y < mt || loc.y > mt + ph) { grp.style.display = "none"; return; }
+      grp.style.display = "";
+      const cx = loc.x, cy = loc.y;
+      vln.setAttribute("x1", cx); vln.setAttribute("x2", cx);
+      hln.setAttribute("y1", cy); hln.setAttribute("y2", cy);
+      dot.setAttribute("cx", cx); dot.setAttribute("cy", cy);
+      const dataX = xmin + (cx - ml) / pw * (xmax - xmin);
+      const dataY = yhi * (1 - (cy - mt) / ph);
+      const nearRight = cx > ml + pw * 0.72;
+      const tx = nearRight ? cx - 8 : cx + 8;
+      const anchor = nearRight ? "end" : "start";
+      let ty = cy - 9;
+      if (ty < mt + 13) ty = cy + 22;
+      xt.setAttribute("x", tx); xt.setAttribute("y", ty); xt.setAttribute("text-anchor", anchor);
+      xt.textContent = fmtX(dataX);
+      yt.setAttribute("x", tx); yt.setAttribute("y", ty + 14); yt.setAttribute("text-anchor", anchor);
+      yt.textContent = (Math.round(dataY * 10) / 10) + yunit;
+    };
+    svg.addEventListener("mousemove", move);
+    svg.addEventListener("mouseleave", () => { grp.style.display = "none"; });
+  });
+}
+
 // series: [{ name, color, points:[{x,y}], lw, dash }]
 function lineChartSVG(opts) {
   const W = 840, H = 420, m = { l: 64, r: 150, t: 18, b: 56 };
@@ -1410,7 +1548,8 @@ function lineChartSVG(opts) {
   const yT = _niceTicks(0, Math.max(...ys), 6);
   const sx = x => m.l + (xMax === xMin ? pw / 2 : (x - xMin) / (xMax - xMin) * pw);
   const sy = y => m.t + ph - (y / yT.hi) * ph;
-  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: xMin, xmax: xMax, yhi: yT.hi, xtype: opts.xtype || (opts.xfmt ? "time" : "linear"), yunit: opts.yunit || "h" });
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif"${chair.attrs}>`;
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
   // y grid + ticks
   yT.ticks.forEach(t => {
@@ -1447,7 +1586,7 @@ function lineChartSVG(opts) {
     g += `<text x="${lx + 26}" y="${ly + 3.5}" font-size="11" fill="#222">${_esc(s.name)}</text>`;
     ly += 18;
   });
-  return g + "</svg>";
+  return g + chair.group + "</svg>";
 }
 
 // bars: [{ label, value }]
@@ -1459,7 +1598,8 @@ function barChartSVG(opts) {
   const yT = _niceTicks(0, Math.max(...bars.map(b => b.value)), 6);
   const sy = y => m.t + ph - (y / yT.hi) * ph;
   const bw = pw / bars.length;
-  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: 0, xmax: bars.length, yhi: yT.hi, xtype: "band", yunit: opts.yunit || "h", labels: bars.map(b => b.label) });
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif"${chair.attrs}>`;
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
   yT.ticks.forEach(t => {
     const y = sy(t);
@@ -1480,7 +1620,7 @@ function barChartSVG(opts) {
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="none" stroke="#333" stroke-width="1.2"/>`;
   if (opts.xLabel) g += `<text x="${m.l + pw / 2}" y="${H - 6}" text-anchor="middle" font-size="12" fill="#222">${_esc(opts.xLabel)}</text>`;
   if (opts.yLabel) g += `<text x="14" y="${m.t + ph / 2}" text-anchor="middle" font-size="12" fill="#222" transform="rotate(-90 14 ${m.t + ph / 2})">${_esc(opts.yLabel)}</text>`;
-  return g + "</svg>";
+  return g + chair.group + "</svg>";
 }
 
 let _chartSessions = [];
@@ -1534,7 +1674,8 @@ function barLineChartSVG(opts) {
   const yT = _niceTicks(0, Math.max(...ys), 6);
   const sx = x => m.l + (xMax === xMin ? pw / 2 : (x - xMin) / (xMax - xMin) * pw);
   const sy = y => m.t + ph - (y / yT.hi) * ph;
-  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif">`;
+  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: xMin, xmax: xMax, yhi: yT.hi, xtype: opts.xtype || (opts.xfmt ? "time" : "linear"), yunit: opts.yunit || "h" });
+  let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif"${chair.attrs}>`;
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
   yT.ticks.forEach(t => {
     const y = sy(t);
@@ -1586,10 +1727,34 @@ function barLineChartSVG(opts) {
     g += `<text x="${lx + 26}" y="${ly + 3.5}" font-size="11" fill="#222">${_esc(s.name)}</text>`;
     ly += 18;
   });
-  return g + "</svg>";
+  return g + chair.group + "</svg>";
 }
 
-async function loadStudyCharts() {
+// Streak over the 7-day moving average: a day "counts" when the 7-day MA rose
+// vs the day before (positive gradient). Returns the trailing run up to the most
+// recent day (current), the longest run ever (best), and the best run achieved
+// before the current one began (previousBest — the record the current streak is
+// chasing / has just beaten).
+function maStreak(ma) {
+  const EPS = 1e-9;                     // ignore floating-point noise on flat stretches
+  const rising = [];
+  for (let i = 1; i < ma.length; i++) rising.push(ma[i].y - ma[i - 1].y > EPS);
+  let best = 0, run = 0;
+  rising.forEach(r => { if (r) { run++; if (run > best) best = run; } else run = 0; });
+  let current = 0;
+  for (let i = rising.length - 1; i >= 0; i--) { if (rising[i]) current++; else break; }
+  // Best run among the days before the current streak began.
+  let previousBest = 0; run = 0;
+  for (let i = 0; i < rising.length - current; i++) {
+    if (rising[i]) { run++; if (run > previousBest) previousBest = run; } else run = 0;
+  }
+  return { current, best, previousBest };
+}
+
+// liveOnly (per-minute tick while a timer runs): redraw only the cumulative +
+// daily charts, which the running session feeds into. Leaves the avg-by-hour
+// chart and its open detail panel untouched.
+async function loadStudyCharts({ liveOnly = false } = {}) {
   const cumHost = document.getElementById("cumulative-chart");
   const avgHost = document.getElementById("avgtime-chart");
   if (!cumHost || !avgHost) return;
@@ -1598,18 +1763,26 @@ async function loadStudyCharts() {
       .filter(s => s.ended_at && s.duration_mins > 0 && s.started_at)
       .sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
     _chartSessions = sessions;
+    // Fold the running timer in as a synthetic session so the cumulative + daily
+    // totals grow live; completed-only `sessions` still drives the avg-by-hour chart.
+    const live = liveChartSession();
+    const chartSessions = live
+      ? [...sessions, live].sort((a, b) => new Date(a.started_at) - new Date(b.started_at))
+      : sessions;
     const detail = document.getElementById("avgtime-detail");
-    if (detail) detail.innerHTML = "";
-    if (!sessions.length) {
+    if (detail && !liveOnly) detail.innerHTML = "";
+    if (!chartSessions.length) {
       cumHost.innerHTML = `<p class="text-gray-500 text-sm">No sessions yet.</p>`;
       avgHost.innerHTML = "";
+      const streakHost = document.getElementById("daily-streak");
+      if (streakHost) { streakHost.className = "streak"; streakHost.innerHTML = ""; }
       return;
     }
     // Cumulative hours over time, per subject + total
     const bySubject = {};
     const totalPts = [];
     let total = 0;
-    sessions.forEach(s => {
+    chartSessions.forEach(s => {
       const x = new Date(s.started_at).getTime();
       const hrs = s.duration_mins / 60;
       (bySubject[s.subject] = bySubject[s.subject] || { run: 0, points: [] });
@@ -1633,25 +1806,31 @@ async function loadStudyCharts() {
     const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
     cumHost.innerHTML = lineChartSVG({ series, yLabel: "Cumulative hours", xLabel: "Date", xfmt });
 
-    // Average session length grouped by start hour of day
-    const buckets = {};
-    sessions.forEach(s => {
-      const h = new Date(s.started_at).getUTCHours();
-      (buckets[h] = buckets[h] || { sum: 0, n: 0 });
-      buckets[h].sum += s.duration_mins / 60;
-      buckets[h].n += 1;
-    });
-    const presentHours = Object.keys(buckets).map(Number);
-    const hMin = Math.min(...presentHours), hMax = Math.max(...presentHours);
-    const bars = [];
-    for (let h = hMin; h <= hMax; h++) {
-      bars.push({
-        key: h,
-        label: `${String(h).padStart(2, "0")}:00`,
-        value: buckets[h] ? +(buckets[h].sum / buckets[h].n).toFixed(2) : 0,
-      });
+    // Average session length grouped by start hour of day (completed sessions only)
+    if (!liveOnly) {
+      if (!sessions.length) {
+        avgHost.innerHTML = "";
+      } else {
+        const buckets = {};
+        sessions.forEach(s => {
+          const h = new Date(s.started_at).getUTCHours();
+          (buckets[h] = buckets[h] || { sum: 0, n: 0 });
+          buckets[h].sum += s.duration_mins / 60;
+          buckets[h].n += 1;
+        });
+        const presentHours = Object.keys(buckets).map(Number);
+        const hMin = Math.min(...presentHours), hMax = Math.max(...presentHours);
+        const bars = [];
+        for (let h = hMin; h <= hMax; h++) {
+          bars.push({
+            key: h,
+            label: `${String(h).padStart(2, "0")}:00`,
+            value: buckets[h] ? +(buckets[h].sum / buckets[h].n).toFixed(2) : 0,
+          });
+        }
+        avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#8c9ae0", barClick: "showSessionsAtHour" });
+      }
     }
-    avgHost.innerHTML = barChartSVG({ bars, yLabel: "Avg hours / session", xLabel: "Start time of day", color: "#8c9ae0", barClick: "showSessionsAtHour" });
 
     // Time studied per day (bars) + 7/30-day moving averages + cumulative average
     const dailyHost = document.getElementById("daily-chart");
@@ -1660,13 +1839,13 @@ async function loadStudyCharts() {
       const dayKey = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
       const totals = {};
       const selDay = {};
-      sessions.forEach(s => {
+      chartSessions.forEach(s => {
         const k = dayKey(new Date(s.started_at).getTime());
         totals[k] = (totals[k] || 0) + s.duration_mins / 60;
         if (sel && s.subject === sel) selDay[k] = (selDay[k] || 0) + s.duration_mins / 60;
       });
-      const firstDay = dayKey(new Date(sessions[0].started_at).getTime());
-      const lastDay = dayKey(new Date(sessions[sessions.length - 1].started_at).getTime());
+      const firstDay = dayKey(new Date(chartSessions[0].started_at).getTime());
+      const lastDay = dayKey(new Date(chartSessions[chartSessions.length - 1].started_at).getTime());
       const days = [];
       for (let t = firstDay; t <= lastDay; t += DAY) days.push({ x: t, total: +(totals[t] || 0).toFixed(3) });
       const trailingAvg = (i, w) => {
@@ -1696,7 +1875,32 @@ async function loadStudyCharts() {
         ],
         yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay,
       });
+      // Streak: consecutive days the 7-day moving average keeps climbing.
+      // Blue dot = live streak; green dot = that streak is a new record.
+      const streakHost = document.getElementById("daily-streak");
+      if (streakHost) {
+        const { current, best, previousBest } = maStreak(ma7);
+        const unit = n => (n === 1 ? "day" : "days");
+        const record = current > 0 && current === best;
+        let line1;
+        if (record) {
+          line1 = `<span class="streak-num">${current}</span> day streak · new record`;
+        } else if (current > 0) {
+          line1 = `<span class="streak-num">${current}</span> day streak`;
+        } else if (best > 0) {
+          line1 = `No active streak`;
+        } else {
+          line1 = `No streak yet`;
+        }
+        const prev = previousBest > 0 ? `<span class="streak-num">${previousBest}</span> ${unit(previousBest)}` : `none`;
+        streakHost.className = "streak" + (record ? " streak-record" : current > 0 ? " streak-on" : "");
+        streakHost.title = "Consecutive days the 7-day moving average is still rising (positive gradient)";
+        streakHost.innerHTML =
+          `<div class="streak-line"><span class="streak-dot"></span> ${line1}</div>
+           <div class="streak-sub">Previous best: ${prev}</div>`;
+      }
     }
+    attachCrosshairs();   // (re)wire the live mouse crosshair on the freshly rendered charts
   } catch (e) {
     cumHost.innerHTML = `<p class="text-gray-500 text-sm">Could not load charts.</p>`;
   }
