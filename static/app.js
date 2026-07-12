@@ -1139,12 +1139,14 @@ function setTimerRunning(running) {
   if (!running) {
     document.getElementById("timer-display").textContent = "00:00:00";
     document.getElementById("timer-active-label").textContent = "";
+    const ts = document.getElementById("timer-streak");
+    if (ts) { ts.style.display = "none"; ts.innerHTML = ""; }
   }
 }
 
 function startTickInterval() {
   if (_timerInterval) clearInterval(_timerInterval);
-  _timerInterval = setInterval(() => {
+  const tick = () => {
     if (!_timerStart) return;
     const elapsed = Math.floor((Date.now() - _timerStart.getTime()) / 1000);
     const h = Math.floor(elapsed / 3600);
@@ -1152,7 +1154,58 @@ function startTickInterval() {
     const s = elapsed % 60;
     document.getElementById("timer-display").textContent =
       `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
-  }, 1000);
+    updateStreakCountdown();
+  };
+  tick();                                // paint immediately, then every second
+  _timerInterval = setInterval(tick, 1000);
+}
+
+// Under the live clock: how much more study time today until the 7-day moving
+// average climbs above the 30-day — which is exactly what keeps the streak going.
+// Solving ma7(today) > ma30(today) for today's total gives the threshold below.
+// Counts down live with the timer, in the same dot + text style as the streak.
+function updateStreakCountdown() {
+  const host = document.getElementById("timer-streak");
+  if (!host) return;
+  if (!_activeSessionId || !_timerStart || !_chartSessions.length) { host.style.display = "none"; return; }
+  const DAY = 86400000;
+  const keyOf = iso => { const d = new Date(iso); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  // day the running session counts toward (its wall-clock start date, matching the chart)
+  const startWall = new Date(_timerStart.getTime() - _timerStart.getTimezoneOffset() * 60000);
+  const dayKey = Date.UTC(startWall.getUTCFullYear(), startWall.getUTCMonth(), startWall.getUTCDate());
+  // daily study totals (hours) from completed sessions, keyed by wall-clock day
+  const totals = {};
+  let dayBase = 0;
+  _chartSessions.forEach(s => {
+    const k = keyOf(s.started_at);
+    const hrs = s.duration_mins / 60;
+    totals[k] = (totals[k] || 0) + hrs;
+    if (k === dayKey) dayBase += hrs;
+  });
+  // sums of the days *before* today: s7 = prior 6 days, s30 = prior 29 days
+  let s7 = 0, s30 = 0;
+  for (let n = 1; n <= 29; n++) {
+    const v = totals[dayKey - n * DAY] || 0;
+    if (n <= 6) s7 += v;
+    s30 += v;
+  }
+  // today's total must exceed this for ma7 (÷7) to overtake ma30 (÷30):
+  //   (s7 + x)/7 > (s30 + x)/30  ⇒  x > (7·s30 − 30·s7) / 23
+  const threshold = (7 * s30 - 30 * s7) / 23;
+  const liveHrs = (Date.now() - _timerStart.getTime()) / 3600000;
+  const remainingSec = Math.max(0, Math.round((threshold - (dayBase + liveHrs)) * 3600));
+  host.style.display = "";
+  if (remainingSec <= 0) {
+    host.className = "streak streak-record";
+    host.innerHTML = `<div class="streak-line"><span class="streak-dot"></span> Streak secured for today</div>`;
+  } else {
+    const h = Math.floor(remainingSec / 3600), m = Math.floor((remainingSec % 3600) / 60), s = remainingSec % 60;
+    const clock = h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+      : `${m}:${String(s).padStart(2, "0")}`;
+    host.className = "streak streak-on";
+    host.innerHTML = `<div class="streak-line"><span class="streak-dot"></span> <span class="streak-num">${clock}</span> until streak continues</div>`;
+  }
 }
 
 // While a timer is running, redraw the charts every minute so the cumulative
@@ -1822,23 +1875,21 @@ function barLineChartSVG(opts) {
   return g + chair.group + "</svg>";
 }
 
-// Streak over the 7-day moving average: a day "counts" when the 7-day MA rose
-// vs the day before (positive gradient). Returns the trailing run up to the most
-// recent day (current), the longest run ever (best), and the best run achieved
-// before the current one began (previousBest — the record the current streak is
-// chasing / has just beaten).
-function maStreak(ma) {
-  const EPS = 1e-9;                     // ignore floating-point noise on flat stretches
-  const rising = [];
-  for (let i = 1; i < ma.length; i++) rising.push(ma[i].y - ma[i - 1].y > EPS);
+// Streak over the moving averages: a day "counts" when the 7-day MA sits above
+// the 30-day MA. Returns the trailing run up to the most recent day (current),
+// the longest run ever (best), and the best run achieved before the current one
+// began (previousBest — the record the current streak is chasing / has beaten).
+function maStreak(ma7, ma30) {
+  const EPS = 1e-9;                     // ignore floating-point noise where the lines touch
+  const above = ma7.map((p, i) => p.y - ma30[i].y > EPS);
   let best = 0, run = 0;
-  rising.forEach(r => { if (r) { run++; if (run > best) best = run; } else run = 0; });
+  above.forEach(a => { if (a) { run++; if (run > best) best = run; } else run = 0; });
   let current = 0;
-  for (let i = rising.length - 1; i >= 0; i--) { if (rising[i]) current++; else break; }
+  for (let i = above.length - 1; i >= 0; i--) { if (above[i]) current++; else break; }
   // Best run among the days before the current streak began.
   let previousBest = 0; run = 0;
-  for (let i = 0; i < rising.length - current; i++) {
-    if (rising[i]) { run++; if (run > previousBest) previousBest = run; } else run = 0;
+  for (let i = 0; i < above.length - current; i++) {
+    if (above[i]) { run++; if (run > previousBest) previousBest = run; } else run = 0;
   }
   return { current, best, previousBest };
 }
@@ -1984,11 +2035,11 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
         ],
         yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay,
       });
-      // Streak: consecutive days the 7-day moving average keeps climbing.
+      // Streak: consecutive days the 7-day moving average sits above the 30-day.
       // Blue dot = live streak; green dot = that streak is a new record.
       const streakHost = document.getElementById("daily-streak");
       if (streakHost) {
-        const { current, best, previousBest } = maStreak(ma7);
+        const { current, best, previousBest } = maStreak(ma7, ma30);
         const unit = n => (n === 1 ? "day" : "days");
         const record = current > 0 && current === best;
         let line1;
@@ -2003,7 +2054,7 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
         }
         const prev = previousBest > 0 ? `<span class="streak-num">${previousBest}</span> ${unit(previousBest)}` : `none`;
         streakHost.className = "streak" + (record ? " streak-record" : current > 0 ? " streak-on" : "");
-        streakHost.title = "Consecutive days the 7-day moving average is still rising (positive gradient)";
+        streakHost.title = "Consecutive days the 7-day moving average is above the 30-day moving average";
         streakHost.innerHTML =
           `<div class="streak-line"><span class="streak-dot"></span> ${line1}</div>
            <div class="streak-sub">Previous best: ${prev}</div>`;
