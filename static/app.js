@@ -1656,7 +1656,7 @@ function barChartSVG(opts) {
   const yT = _niceTicks(0, Math.max(...bars.map(b => b.value)), 6);
   const sy = y => m.t + ph - (y / yT.hi) * ph;
   const bw = pw / bars.length;
-  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: 0, xmax: bars.length, yhi: yT.hi, xtype: "band", yunit: opts.yunit || "h", labels: bars.map(b => b.label) });
+  const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: 0, xmax: bars.length, yhi: yT.hi, xtype: "band", yunit: opts.yunit ?? "h", labels: bars.map(b => b.label) });
   let g = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;background:#ffffff" font-family="Helvetica,Arial,sans-serif"${chair.attrs}>`;
   g += `<rect x="${m.l}" y="${m.t}" width="${pw}" height="${ph}" fill="#ffffff"/>`;
   yT.ticks.forEach(t => {
@@ -1726,6 +1726,7 @@ function weekHourChartSVG(opts) {
 let _chartSessions = [];
 let _advancedStatsOpen = false;   // Advanced Stats panel visibility (this page load only)
 let _weekHourBars = null;         // cached [{key,day,hour,label,value}] for the weekday×hour chart
+let _advDurationMode = "count";   // "count" = number of sessions, "cumulative" = total hours per bucket, "daypct" = % of days per daily-total bucket
 
 // Shared drill-down panel for the by-hour and by-day+hour charts: lists the
 // matching sessions with a count + average into the given detail element.
@@ -1777,6 +1778,109 @@ function showSessionsAtDayHour(key) {
   _renderSessionDetail("avgtime-adv-detail", `${DOW[day]} in the ${hh} hour`, `No sessions on ${DOW[day]} in the ${hh} hour.`, matches);
 }
 
+// Session-length histogram in 15-minute buckets — returns either the count of
+// sessions per bucket or the cumulative hours per bucket.
+function _durationHistogram(mode) {
+  const durs = _chartSessions.map(s => s.duration_mins || 0).filter(d => d > 0);
+  if (!durs.length) return { bars: [], bucketMin: 15 };
+  const bucketMin = 15;
+  const nBuckets = Math.max(1, Math.ceil(Math.max(...durs) / bucketMin));
+  const buckets = Array.from({ length: nBuckets }, () => ({ count: 0, sum: 0 }));
+  durs.forEach(d => {
+    const idx = Math.min(nBuckets - 1, Math.floor((d - 1e-9) / bucketMin));
+    buckets[idx].count += 1;
+    buckets[idx].sum += d / 60;
+  });
+  const fmt = m => m >= 60 ? (m % 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m / 60}h`) : `${m}m`;
+  const bars = buckets.map((b, i) => ({
+    key: i,
+    label: `${fmt(i * bucketMin)}–${fmt((i + 1) * bucketMin)}`,
+    value: mode === "cumulative" ? +b.sum.toFixed(2) : b.count,
+  }));
+  return { bars, bucketMin };
+}
+
+// Daily-total histogram: buckets every day in the studied range (including
+// zero-study days) by total hours studied that day, expressed as a % of all
+// days — answers "what share of my days look like X hours of study?".
+function _dayAmountHistogram() {
+  if (!_chartSessions.length) return { bars: [], bucketMin: 30, totalDays: 0 };
+  const DAY = 86400000;
+  const dayKey = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  const totals = {};
+  _chartSessions.forEach(s => {
+    const k = dayKey(new Date(s.started_at).getTime());
+    totals[k] = (totals[k] || 0) + (s.duration_mins || 0);
+  });
+  const firstDay = dayKey(new Date(_chartSessions[0].started_at).getTime());
+  const lastDay = dayKey(new Date(_chartSessions[_chartSessions.length - 1].started_at).getTime());
+  const dayMins = [];
+  for (let t = firstDay; t <= lastDay; t += DAY) dayMins.push({ day: t, mins: totals[t] || 0 });
+  const bucketMin = 30;
+  const nBuckets = Math.max(1, Math.ceil(Math.max(...dayMins.map(d => d.mins)) / bucketMin));
+  const buckets = Array.from({ length: nBuckets }, () => ({ count: 0, days: [] }));
+  dayMins.forEach(d => {
+    const idx = Math.min(nBuckets - 1, Math.floor(d.mins / bucketMin));
+    buckets[idx].count += 1;
+    buckets[idx].days.push(d.day);
+  });
+  const fmt = m => m >= 60 ? (m % 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m / 60}h`) : `${m}m`;
+  const totalDays = dayMins.length;
+  const bars = buckets.map((b, i) => ({
+    key: i,
+    label: `${fmt(i * bucketMin)}–${fmt((i + 1) * bucketMin)}`,
+    value: totalDays ? +((b.count / totalDays) * 100).toFixed(1) : 0,
+    days: b.days,
+  }));
+  return { bars, bucketMin, totalDays };
+}
+
+function toggleAdvDurationMode() {
+  _advDurationMode = _advDurationMode === "count" ? "cumulative" : _advDurationMode === "cumulative" ? "daypct" : "count";
+  renderAdvancedStats();
+}
+
+function showSessionsInDurationBucket(key) {
+  const { bucketMin } = _durationHistogram(_advDurationMode);
+  const lo = key * bucketMin, hi = (key + 1) * bucketMin;
+  const fmt = m => m >= 60 ? (m % 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m / 60}h`) : `${m}m`;
+  const matches = _chartSessions
+    .filter(s => s.duration_mins > lo - 1e-9 && s.duration_mins <= hi + 1e-9 && s.duration_mins > 0)
+    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  _renderSessionDetail("avgtime-adv-dur-detail", `Sessions ${fmt(lo)}–${fmt(hi)} long`, `No sessions in the ${fmt(lo)}–${fmt(hi)} bucket.`, matches);
+}
+
+// Bar click on the daily-amount histogram: lists the individual days that
+// fell in the clicked bucket, each with its total hours studied.
+function showDaysInAmountBucket(key) {
+  const { bars } = _dayAmountHistogram();
+  const bucket = bars[key];
+  const el = document.getElementById("avgtime-adv-dur-detail");
+  if (!el) return;
+  if (!bucket || !bucket.days.length) { el.innerHTML = `<p class="text-gray-500 text-sm">No days in this range.</p>`; return; }
+  const totals = {};
+  _chartSessions.forEach(s => {
+    const d = new Date(s.started_at);
+    const k = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    totals[k] = (totals[k] || 0) + (s.duration_mins || 0);
+  });
+  const days = bucket.days.slice().sort((a, b) => b - a);
+  const rows = days.map(day => {
+    const mins = totals[day] || 0;
+    const dur = mins >= 60 ? `${Math.floor(mins / 60)}h ${Math.round(mins % 60)}m` : `${Math.round(mins)}m`;
+    const date = new Date(day).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+    return `<div class="flex items-center gap-3 p-2 bg-gray-800 rounded-lg">
+      <span class="text-sm flex-1 min-w-0 truncate">${_esc(date)}</span>
+      <span class="text-sm font-mono shrink-0">${dur}</span>
+    </div>`;
+  }).join("");
+  el.innerHTML = `<div class="flex items-center justify-between mb-2">
+      <h4 class="text-sm font-semibold">${_esc(bucket.label)} studied · ${days.length} day${days.length === 1 ? "" : "s"} · ${bucket.value}% of days</h4>
+      <button onclick="document.getElementById('avgtime-adv-dur-detail').innerHTML=''" class="text-gray-500 hover:text-red-500 text-xs">clear ✕</button>
+    </div>
+    <div class="space-y-1.5 max-h-80 overflow-y-auto">${rows}</div>`;
+}
+
 // Toggle the Advanced Stats panel (weekday×hour chart) under the by-hour chart.
 function toggleAdvancedStats() {
   _advancedStatsOpen = !_advancedStatsOpen;
@@ -1798,10 +1902,39 @@ function renderAdvancedStats() {
     host.innerHTML = `<p class="text-gray-500 text-sm">No completed sessions yet.</p>`;
     return;
   }
+  const mode = _advDurationMode;
+  let durBars, durOpts, durClick, modeLabel, sectionTitle;
+  if (mode === "daypct") {
+    durBars = _dayAmountHistogram().bars;
+    durOpts = { yLabel: "% of days", xLabel: "Hours studied that day", color: "#6366f1", yunit: "%" };
+    durClick = "showDaysInAmountBucket";
+    modeLabel = "amount studied per day";
+    sectionTitle = "Daily Study Amount Distribution";
+  } else {
+    const isCum = mode === "cumulative";
+    durBars = _durationHistogram(mode).bars;
+    durOpts = { yLabel: isCum ? "Cumulative hours" : "Number of sessions", xLabel: "Session length", color: isCum ? "#f59e0b" : "#10b981", yunit: isCum ? "h" : "" };
+    durClick = "showSessionsInDurationBucket";
+    modeLabel = isCum ? "cumulative time" : "number of sessions";
+    sectionTitle = "Session Length Distribution";
+  }
+  const durChart = durBars.length
+    ? barChartSVG({ bars: durBars, barClick: durClick, ...durOpts })
+    : `<p class="text-gray-500 text-sm">No completed sessions yet.</p>`;
   host.innerHTML =
     `<h4 class="section-title" style="margin-bottom:0.5rem">Avg Session Length by Day &amp; Hour</h4>
      <div class="overflow-x-auto"><div style="min-width:820px">${weekHourChartSVG({ bars: _weekHourBars, yLabel: "Avg hours / session", xLabel: "Day of week / hour of day (Mon 00:00 → Sun 23:00)", color: "#8c9ae0", barClick: "showSessionsAtDayHour" })}</div></div>
-     <div id="avgtime-adv-detail" class="mt-4"></div>`;
+     <div id="avgtime-adv-detail" class="mt-4"></div>
+     <div style="border-top:1px solid var(--line);margin-top:1.25rem;padding-top:1rem">
+       <div class="flex items-center justify-between gap-3 mb-3">
+         <h4 class="section-title mb-0">${sectionTitle}</h4>
+         <button onclick="toggleAdvDurationMode()" class="btn-secondary" style="padding:0.35rem 0.75rem">
+           Showing: ${modeLabel} · switch
+         </button>
+       </div>
+       <div class="overflow-x-auto">${durChart}</div>
+       <div id="avgtime-adv-dur-detail" class="mt-4"></div>
+     </div>`;
   attachCrosshairs(host);
 }
 
