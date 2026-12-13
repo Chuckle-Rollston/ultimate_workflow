@@ -1,8 +1,8 @@
 # Study Workflow
 
 A local HSC study app: study timer, marks calculator, syllabus trackers,
-assessments, weakness analysis, and study planning. Runs entirely on your
-machine in the browser.
+assessments, weakness analysis, error log, and study planning. Runs entirely
+on your machine in the browser.
 
 ## Quick start (macOS)
 
@@ -44,8 +44,14 @@ Then open http://127.0.0.1:8000
   for a clean start.
 - **Subjects** are configured in `config.yaml`. Edit the `subjects` list to
   match your own courses.
-- Works fully offline. The **Timer, Marks, Trackers, Assessments, and charts**
-  need nothing extra.
+- Works fully offline. The **Timer, Marks, Trackers, Assessments, Error Log,
+  and charts** need nothing extra.
+- **Error Log**: pick a subject, then log mistakes with an optional
+  comma-separated subtopic list. Both the mistake text and subtopic fields
+  autocomplete against what you've already logged (arrow keys + Enter to pick
+  a match) so repeat mistakes count toward the same entry instead of
+  fragmenting. Browse all mistakes ranked by frequency, see a frequency-over-
+  time chart per mistake, and edit or delete any individual occurrence.
 - **macOS-only features:** syncing Notes, Reminders, and Calendar use macOS
   `osascript`, and the AI note processing needs a local LM Studio server.
   These are optional — the rest of the app works without them.

@@ -81,6 +81,14 @@ CREATE TABLE IF NOT EXISTS study_sessions (
     notes TEXT DEFAULT '',
     is_manual INTEGER DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS error_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject TEXT NOT NULL,
+    error_text TEXT NOT NULL,
+    subtopic TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 _MIGRATIONS = [
@@ -114,6 +122,7 @@ _MIGRATIONS = [
         synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         assessment_id INTEGER REFERENCES assessments(id)
     )""",
+    "ALTER TABLE error_logs RENAME COLUMN question TO subtopic",
 ]
 
 async def init_db():

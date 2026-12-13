@@ -85,6 +85,7 @@ function showView(name) {
     timer: loadTimerView,
     trackers: loadTrackerTabs,
     marks: loadMarks,
+    errorlog: loadErrorLog,
   };
   loaders[name]?.();
 }
@@ -146,6 +147,16 @@ async function api(path, method = "GET", body = null) {
   const res = await fetch(path, opts);
   if (!res.ok) throw new Error(`${method} ${path} → ${res.status}`);
   return res.json();
+}
+
+// Whole-day difference between a "YYYY-MM-DD" date and today, using local
+// calendar days throughout — avoids UTC-vs-local drift from `new Date(dateStr)`.
+function daysUntil(dateStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const target = new Date(y, m - 1, d);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((target - today) / 86400000);
 }
 
 // ── Ollama Status ─────────────────────────────────────────────────
@@ -396,11 +407,11 @@ async function loadDashAssessments() {
   try {
     const assessments = await api("/api/assessments");
     const upcoming = assessments
-      .filter(a => new Date(a.date) >= new Date())
+      .filter(a => daysUntil(a.date) >= 0)
       .slice(0, 5);
     if (!upcoming.length) { el.textContent = "No upcoming assessments."; return; }
     el.innerHTML = upcoming.map(a => {
-      const days = Math.ceil((new Date(a.date) - new Date()) / 86400000);
+      const days = daysUntil(a.date);
       const urgency = days <= 7 ? "text-red-400" : days <= 14 ? "text-yellow-400" : "text-gray-400";
       return `<div class="flex items-center justify-between">
         <div>
@@ -902,7 +913,7 @@ async function loadHomework() {
       const done = h.is_completed;
       let dueLine = "";
       if (h.due_date) {
-        const days = Math.ceil((new Date(h.due_date) - new Date()) / 86400000);
+        const days = daysUntil(h.due_date);
         const cls = done ? "text-gray-600" : days < 0 ? "text-red-400 font-bold" : days <= 3 ? "text-orange-400" : "text-gray-400";
         dueLine = `<span class="${cls} text-xs">${done ? "Done" : days < 0 ? `${Math.abs(days)}d overdue` : `${days}d`}</span>`;
       } else {
@@ -927,10 +938,10 @@ async function loadAssessments() {
       el.innerHTML = `<p class="text-gray-500 text-sm">No assessments added yet.</p>`;
       return;
     }
-    const today = new Date();
     el.innerHTML = assessments.map(a => {
-      const date = new Date(a.date);
-      const days = Math.ceil((date - today) / 86400000);
+      const [ay, am, ad] = a.date.split("-").map(Number);
+      const date = new Date(ay, am - 1, ad);
+      const days = daysUntil(a.date);
       const isPast = days < 0;
       const urgency = isPast ? "text-gray-500" : days <= 7 ? "text-red-400 font-bold" : days <= 14 ? "text-yellow-400" : "text-gray-300";
       const color = SUBJECT_COLORS[a.subject] || "#6366f1";
@@ -1084,6 +1095,240 @@ let _timerStart = null;
 let _activeSubject = null;
 let _activeTopic = "";
 let _liveChartInterval = null;   // refreshes the cumulative + daily charts once a minute while a timer runs
+let _gradientInterval = null;    // keeps the daily cumulative-avg trend number current once a second on the Timer tab
+
+// Pausing: freezes the elapsed clock (and the eventual saved duration) without
+// stopping the session. Capped at 5 minutes per pause — past that we auto-save
+// and end the session, so a forgotten break doesn't sit open indefinitely.
+const PAUSE_LIMIT_MS = 5 * 60 * 1000;
+const PAUSE_WARN_MS = 10 * 1000;   // beep when this much pause time remains
+let _pauseStart = null;      // Date the current pause began, or null while running
+let _totalPausedMs = 0;      // ms paused so far this session, excluding any pause in progress
+let _pauseWarned = false;    // whether the 10-seconds-left beep has already fired for this pause
+let _audioCtx = null;
+
+// Lazily created inside pauseTimer() (a real click), so it's already unlocked by the
+// time the 10-second warning needs to play — browsers require a user gesture to start it.
+function _ensureAudioCtx() {
+  if (!_audioCtx) {
+    try { _audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return null; }
+  }
+  if (_audioCtx.state === "suspended") _audioCtx.resume().catch(() => {});
+  return _audioCtx;
+}
+
+// Three short beeps, ~220ms apart — the 10-seconds-left pause warning.
+function _beep(times) {
+  const ctx = _ensureAudioCtx();
+  if (!ctx) return;
+  for (let i = 0; i < times; i++) {
+    const t0 = ctx.currentTime + i * 0.22;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 880;
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.exponentialRampToValueAtTime(0.25, t0 + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.15);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.16);
+  }
+}
+
+// Real elapsed study time: wall-clock time since start, minus every pause
+// (finished ones plus whatever's in progress). Frozen automatically while paused,
+// since the growing in-progress-pause term cancels the growing Date.now() term.
+function liveElapsedMs() {
+  if (!_timerStart) return 0;
+  const pausedSoFar = _totalPausedMs + (_pauseStart ? Date.now() - _pauseStart.getTime() : 0);
+  return Math.max(0, Date.now() - _timerStart.getTime() - pausedSoFar);
+}
+
+function _resetPauseState() {
+  _pauseStart = null;
+  _totalPausedMs = 0;
+  _pauseWarned = false;
+  const btn = document.getElementById("timer-pause-btn");
+  if (btn) btn.textContent = "Pause";
+  const ind = document.getElementById("timer-pause-indicator");
+  if (ind) { ind.style.display = "none"; ind.innerHTML = ""; ind.className = "streak"; }
+}
+
+function togglePause() {
+  if (_pauseStart) resumeTimer(); else pauseTimer();
+}
+
+function pauseTimer() {
+  if (!_activeSessionId || _pauseStart) return;
+  _pauseStart = new Date();
+  _pauseWarned = false;
+  _ensureAudioCtx();   // warm up audio now, on this click, so the later warning beep isn't blocked
+  const btn = document.getElementById("timer-pause-btn");
+  if (btn) btn.textContent = "Resume";
+  const ind = document.getElementById("timer-pause-indicator");
+  if (ind) ind.className = "streak streak-paused";
+  _renderPauseIndicator(PAUSE_LIMIT_MS);
+}
+
+function resumeTimer() {
+  if (!_pauseStart) return;
+  _totalPausedMs += Date.now() - _pauseStart.getTime();
+  _pauseStart = null;
+  _pauseWarned = false;
+  const btn = document.getElementById("timer-pause-btn");
+  if (btn) btn.textContent = "Pause";
+  const ind = document.getElementById("timer-pause-indicator");
+  if (ind) { ind.style.display = "none"; ind.innerHTML = ""; }
+  _refreshLiveChartsNow();   // pick the live stats back up right away rather than waiting for the next minute tick
+}
+
+function _renderPauseIndicator(remainMs) {
+  const ind = document.getElementById("timer-pause-indicator");
+  if (!ind) return;
+  const remainSec = Math.max(0, Math.ceil(remainMs / 1000));
+  const m = Math.floor(remainSec / 60), s = remainSec % 60;
+  ind.style.display = "";
+  ind.innerHTML = `<div class="streak-line"><span class="streak-dot"></span> Paused &middot; auto-resumes in <span class="streak-num">${m}:${String(s).padStart(2, "0")}</span></div>`;
+}
+
+// ── Shared date-range filter (Timer tab charts) ──────────────────────────
+// One slider drives every chart on the page: cumulative, daily, avg-by-hour
+// and the advanced-stats panel all read from _chartSessions, which is
+// _allSessions narrowed to the currently selected [minIdx, maxIdx] day window.
+let _allSessions = [];            // every completed session, unfiltered, sorted by start time
+let _dateBounds = null;           // { minDay, maxDay, totalDays } — full data range, in UTC day-keys
+let _dateSel = null;              // { minIdx, maxIdx } — selected sub-range, as day offsets from minDay
+let _dateUserSet = false;         // becomes true once the user drags a handle; until then the range auto-follows new data
+let _dateRangeRAF = null;
+
+function _dayKeyOf(ms) {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+// _dayKeyOf expects a "local wall-clock time mislabeled as UTC" ms value (how every
+// started_at is stored — see localWallClockISO), so it can recover the right local
+// calendar day via UTC getters. Date.now() is real UTC and must NOT be passed to it
+// directly: for anyone east of Greenwich, real UTC is still "yesterday" for hours
+// after local midnight, which silently mis-keys "today" by a day.
+function _wallClockNowMs() {
+  const d = new Date();
+  return d.getTime() - d.getTimezoneOffset() * 60000;
+}
+
+// (Re)compute the full data range and reconcile the current selection against it.
+// Handles the pinned to start/end so the window keeps following new data until
+// the user deliberately narrows it.
+function _setupDateRangeSlider(sessions) {
+  const minInput = document.getElementById("date-range-min");
+  const maxInput = document.getElementById("date-range-max");
+  if (!minInput || !maxInput) return;
+  // Bounds come from completed sessions, but a session actively recording right
+  // now can be on a day with no completed session yet (e.g. today's first
+  // session of the day, still running) -- without this, "today" would fall
+  // outside the default full-range window and the live session would silently
+  // vanish from every chart until it's stopped, no matter how live the refresh is.
+  const liveDay = (_activeSessionId && _timerStart) ? _dayKeyOf(_wallClockNowMs()) : null;
+  if (!sessions.length && liveDay == null) {
+    minInput.disabled = maxInput.disabled = true;
+    _dateBounds = null;
+    _dateSel = null;
+    _updateDateRangeLabel();
+    _updateDateRangeFill();
+    return;
+  }
+  const DAY = 86400000;
+  let minDay = sessions.length ? _dayKeyOf(new Date(sessions[0].started_at).getTime()) : liveDay;
+  let maxDay = sessions.length ? _dayKeyOf(new Date(sessions[sessions.length - 1].started_at).getTime()) : liveDay;
+  if (liveDay != null) {
+    if (liveDay > maxDay) maxDay = liveDay;
+    if (liveDay < minDay) minDay = liveDay;
+  }
+  const totalDays = Math.round((maxDay - minDay) / DAY);
+  const prevBounds = _dateBounds;
+  const prevSel = _dateSel;
+  const wasPinnedMin = !prevSel || prevSel.minIdx === 0;
+  const wasPinnedMax = !prevSel || !prevBounds || prevSel.maxIdx === prevBounds.totalDays;
+  _dateBounds = { minDay, maxDay, totalDays };
+  if (!_dateUserSet) {
+    _dateSel = { minIdx: 0, maxIdx: totalDays };
+  } else {
+    let minIdx = wasPinnedMin ? 0 : Math.min(prevSel.minIdx, totalDays);
+    let maxIdx = wasPinnedMax ? totalDays : Math.min(prevSel.maxIdx, totalDays);
+    if (minIdx > maxIdx) minIdx = maxIdx;
+    _dateSel = { minIdx, maxIdx };
+  }
+  minInput.min = maxInput.min = 0;
+  minInput.max = maxInput.max = totalDays;
+  minInput.value = _dateSel.minIdx;
+  maxInput.value = _dateSel.maxIdx;
+  minInput.disabled = maxInput.disabled = totalDays === 0;
+  _updateDateRangeLabel();
+  _updateDateRangeFill();
+}
+
+function _fmtDateRangeDay(ms) {
+  return new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+}
+
+function _updateDateRangeLabel() {
+  const label = document.getElementById("date-range-label");
+  if (!label) return;
+  if (!_dateBounds || !_dateSel) { label.textContent = "No sessions yet"; return; }
+  const DAY = 86400000;
+  const lo = _dateBounds.minDay + _dateSel.minIdx * DAY;
+  const hi = _dateBounds.minDay + _dateSel.maxIdx * DAY;
+  const isFull = _dateSel.minIdx === 0 && _dateSel.maxIdx === _dateBounds.totalDays;
+  const days = _dateSel.maxIdx - _dateSel.minIdx + 1;
+  label.textContent = isFull
+    ? `${_fmtDateRangeDay(lo)} – ${_fmtDateRangeDay(hi)} (all time)`
+    : `${_fmtDateRangeDay(lo)} – ${_fmtDateRangeDay(hi)} (${days} day${days === 1 ? "" : "s"})`;
+}
+
+function _updateDateRangeFill() {
+  const fill = document.getElementById("date-range-fill");
+  if (!fill) return;
+  if (!_dateBounds || !_dateSel || _dateBounds.totalDays === 0) { fill.style.left = "7px"; fill.style.right = "7px"; fill.style.width = "auto"; return; }
+  fill.style.right = "auto";
+  const total = _dateBounds.totalDays;
+  const trackInset = 7;   // matches .date-range-rail's left/right inset (half the thumb width)
+  const usable = m => `calc(${trackInset}px + (100% - ${2 * trackInset}px) * ${m})`;
+  fill.style.left = usable(_dateSel.minIdx / total);
+  fill.style.width = `calc((100% - ${2 * trackInset}px) * ${(_dateSel.maxIdx - _dateSel.minIdx) / total})`;
+}
+
+// Dragged handle re-renders every frame; keep the just-dragged thumb on top so
+// it doesn't get "trapped" under the other one when the handles are close together.
+function onDateRangeInput(which) {
+  const minInput = document.getElementById("date-range-min");
+  const maxInput = document.getElementById("date-range-max");
+  let lo = +minInput.value, hi = +maxInput.value;
+  if (lo > hi) {
+    if (which === "min") { hi = lo; maxInput.value = hi; } else { lo = hi; minInput.value = lo; }
+  }
+  minInput.style.zIndex = which === "min" ? 3 : 2;
+  maxInput.style.zIndex = which === "max" ? 3 : 2;
+  _dateSel = { minIdx: lo, maxIdx: hi };
+  _dateUserSet = true;
+  _updateDateRangeLabel();
+  _updateDateRangeFill();
+  if (_dateRangeRAF) cancelAnimationFrame(_dateRangeRAF);
+  _dateRangeRAF = requestAnimationFrame(() => renderStudyCharts());
+}
+
+function resetDateRange() {
+  if (!_dateBounds) return;
+  _dateUserSet = false;
+  _dateSel = { minIdx: 0, maxIdx: _dateBounds.totalDays };
+  const minInput = document.getElementById("date-range-min");
+  const maxInput = document.getElementById("date-range-max");
+  if (minInput) minInput.value = 0;
+  if (maxInput) maxInput.value = _dateBounds.totalDays;
+  _updateDateRangeLabel();
+  _updateDateRangeFill();
+  renderStudyCharts();
+}
 
 async function dedupeCsv() {
   try {
@@ -1095,15 +1340,18 @@ async function dedupeCsv() {
 async function loadTimerView() {
   dedupeCsv();   // tidy the study log whenever the Timer tab is opened
   await Promise.all([checkActiveSession(), loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
+  startGradientRefresh();
   // pre-fill log datetime to now
   const now = new Date();
   now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
   document.getElementById("log-datetime").value = now.toISOString().slice(0, 16);
 }
 
-// Current local wall-clock instant, tagged +00:00 (matches the app's CSV/display convention)
-function localWallClockISO() {
-  const d = new Date();
+// Current local wall-clock instant, tagged +00:00 (matches the app's CSV/display convention).
+// offsetMs (optional) is subtracted first — used to back-date past any paused time so
+// a session's saved duration excludes it without needing a schema change.
+function localWallClockISO(offsetMs = 0) {
+  const d = new Date(Date.now() - offsetMs);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19) + "+00:00";
 }
 // Turn a stored wall-clock-tagged-UTC timestamp back into the real local instant (for live elapsed)
@@ -1136,6 +1384,7 @@ async function checkActiveSession() {
 function setTimerRunning(running) {
   document.getElementById("timer-controls-idle").classList.toggle("hidden", running);
   document.getElementById("timer-controls-running").classList.toggle("hidden", !running);
+  _resetPauseState();   // every fresh/resumed-on-reload session starts unpaused
   if (!running) {
     document.getElementById("timer-display").textContent = "00:00:00";
     document.getElementById("timer-active-label").textContent = "";
@@ -1148,12 +1397,18 @@ function startTickInterval() {
   if (_timerInterval) clearInterval(_timerInterval);
   const tick = () => {
     if (!_timerStart) return;
-    const elapsed = Math.floor((Date.now() - _timerStart.getTime()) / 1000);
+    const elapsed = Math.floor(liveElapsedMs() / 1000);
     const h = Math.floor(elapsed / 3600);
     const m = Math.floor((elapsed % 3600) / 60);
     const s = elapsed % 60;
     document.getElementById("timer-display").textContent =
       `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}`;
+    if (_pauseStart) {
+      const remainMs = PAUSE_LIMIT_MS - (Date.now() - _pauseStart.getTime());
+      if (remainMs <= 0) { stopTimer(true); return; }   // hit the 5-minute cap — auto-save and end the session
+      if (remainMs <= PAUSE_WARN_MS && !_pauseWarned) { _pauseWarned = true; _beep(3); }
+      _renderPauseIndicator(remainMs);
+    }
     updateStreakCountdown();
   };
   tick();                                // paint immediately, then every second
@@ -1167,16 +1422,17 @@ function startTickInterval() {
 function updateStreakCountdown() {
   const host = document.getElementById("timer-streak");
   if (!host) return;
-  if (!_activeSessionId || !_timerStart || !_chartSessions.length) { host.style.display = "none"; return; }
+  if (!_activeSessionId || !_timerStart || !_allSessions.length) { host.style.display = "none"; return; }
   const DAY = 86400000;
   const keyOf = iso => { const d = new Date(iso); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
   // day the running session counts toward (its wall-clock start date, matching the chart)
   const startWall = new Date(_timerStart.getTime() - _timerStart.getTimezoneOffset() * 60000);
   const dayKey = Date.UTC(startWall.getUTCFullYear(), startWall.getUTCMonth(), startWall.getUTCDate());
   // daily study totals (hours) from completed sessions, keyed by wall-clock day
+  // (always the full history — the streak tracks real progress, independent of the chart date-range filter)
   const totals = {};
   let dayBase = 0;
-  _chartSessions.forEach(s => {
+  _allSessions.forEach(s => {
     const k = keyOf(s.started_at);
     const hrs = s.duration_mins / 60;
     totals[k] = (totals[k] || 0) + hrs;
@@ -1192,7 +1448,7 @@ function updateStreakCountdown() {
   // today's total must exceed this for ma7 (÷7) to overtake ma30 (÷30):
   //   (s7 + x)/7 > (s30 + x)/30  ⇒  x > (7·s30 − 30·s7) / 23
   const threshold = (7 * s30 - 30 * s7) / 23;
-  const liveHrs = (Date.now() - _timerStart.getTime()) / 3600000;
+  const liveHrs = liveElapsedMs() / 3600000;
   const remainingSec = Math.max(0, Math.round((threshold - (dayBase + liveHrs)) * 3600));
   host.style.display = "";
   if (remainingSec <= 0) {
@@ -1208,13 +1464,23 @@ function updateStreakCountdown() {
   }
 }
 
-// While a timer is running, redraw the charts every minute so the cumulative
-// and per-day totals grow in step with the live elapsed time.
+// While a timer is actually recording (running, not paused), redraw the charts
+// AND the Time-by-Subject stat cards every minute so every stat on the page grows
+// in step with the live elapsed time, not just once you hit Stop & Save. Fires
+// once immediately too, so starting or resuming shows up right away instead of
+// waiting up to a minute for the first tick.
+function _refreshLiveChartsNow() {
+  if (!_activeSessionId || window._currentView !== "timer") return;
+  loadStudyCharts({ liveOnly: true });
+  loadTimerStats();
+}
+
 function startLiveChartRefresh() {
   if (_liveChartInterval) clearInterval(_liveChartInterval);
+  _refreshLiveChartsNow();
   _liveChartInterval = setInterval(() => {
-    if (!_activeSessionId || window._currentView !== "timer") return;
-    loadStudyCharts({ liveOnly: true });
+    if (_pauseStart) return;   // no study time accruing while paused — nothing new to show
+    _refreshLiveChartsNow();
   }, 60000);
 }
 
@@ -1223,12 +1489,93 @@ function stopLiveChartRefresh() {
   _liveChartInterval = null;
 }
 
+// Recomputes the "avg trend" numbers (no SVG re-render, no network fetch)
+// from already-loaded session data: how much the cumulative, 7-day and
+// 30-day average lines moved from yesterday to today, plus their current
+// values. Builds a per-day hours array so the 7/30-day trailing averages
+// match what the chart itself draws.
+function updateDailyGradient() {
+  const gradHost = document.getElementById("daily-gradient");
+  if (!gradHost) return;
+  const DAY = 86400000;
+  const inRange = s => {
+    if (!_dateBounds || !_dateSel) return true;
+    const k = _dayKeyOf(new Date(s.started_at).getTime());
+    const lo = _dateBounds.minDay + _dateSel.minIdx * DAY;
+    const hi = _dateBounds.minDay + _dateSel.maxIdx * DAY;
+    return k >= lo && k <= hi;
+  };
+  const sessions = (_allSessions || []).filter(inRange);
+  const live = liveChartSession();
+  const chartSessions = live && inRange(live) ? [...sessions, live] : sessions;
+  if (!chartSessions.length) { gradHost.innerHTML = ""; return; }
+  const dayKey = ms => { const d = new Date(ms); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()); };
+  const totals = {};
+  let firstDay = Infinity, lastDay = -Infinity;
+  chartSessions.forEach(s => {
+    const k = dayKey(new Date(s.started_at).getTime());
+    totals[k] = (totals[k] || 0) + s.duration_mins / 60;
+    if (k < firstDay) firstDay = k;
+    if (k > lastDay) lastDay = k;
+  });
+  const dayCount = Math.round((lastDay - firstDay) / DAY) + 1;
+  if (dayCount < 2) { gradHost.innerHTML = ""; return; }
+  const days = [];
+  for (let t = firstDay; t <= lastDay; t += DAY) days.push(totals[t] || 0);
+  const trailingAvg = (i, w) => {
+    let sum = 0, n = 0;
+    for (let j = Math.max(0, i - w + 1); j <= i; j++) { sum += days[j]; n++; }
+    return sum / n;
+  };
+  const runningAvg = i => {
+    let sum = 0;
+    for (let j = 0; j <= i; j++) sum += days[j];
+    return sum / (i + 1);
+  };
+  const todayIdx = days.length - 1;
+  const trendLine = (label, today, yesterday) => {
+    const deltaSec = (today - yesterday) * 3600;
+    const cls = deltaSec > 0 ? "grad-up" : deltaSec < 0 ? "grad-down" : "grad-flat";
+    const arrow = deltaSec > 0 ? "▲" : deltaSec < 0 ? "▼" : "▬";
+    const sign = deltaSec >= 0 ? "+" : "";
+    return `<div class="grad-line">${label} trend: <span class="grad-value ${cls}">${arrow} ${sign}${deltaSec.toFixed(3)}s today</span></div>`;
+  };
+  const cumAvgToday = runningAvg(todayIdx), cumAvgYesterday = runningAvg(todayIdx - 1);
+  const ma7Today = trailingAvg(todayIdx, 7), ma7Yesterday = trailingAvg(todayIdx - 1, 7);
+  const ma30Today = trailingAvg(todayIdx, 30), ma30Yesterday = trailingAvg(todayIdx - 1, 30);
+  gradHost.innerHTML =
+    trendLine("Cumulative avg", cumAvgToday, cumAvgYesterday) +
+    trendLine("7-day avg", ma7Today, ma7Yesterday) +
+    trendLine("30-day avg", ma30Today, ma30Yesterday) +
+    `<div class="grad-values">
+      <div>30-day avg: <span class="grad-num">${_fmtHMS(ma30Today)}</span></div>
+      <div>7-day avg: <span class="grad-num">${_fmtHMS(ma7Today)}</span></div>
+      <div>Cumulative avg: <span class="grad-num">${_fmtHMS(cumAvgToday)}</span></div>
+    </div>`;
+  gradHost.title = "Change in the cumulative-, 7-day- and 30-day-average lines from yesterday to today, and their current values";
+}
+
+// Keeps the daily cumulative-avg trend number current once a second while the
+// Timer tab is open — cheap since it skips the SVG re-render. Self-stops on
+// tab switch.
+function startGradientRefresh() {
+  if (_gradientInterval) clearInterval(_gradientInterval);
+  _gradientInterval = setInterval(() => {
+    if (window._currentView !== "timer") {
+      clearInterval(_gradientInterval);
+      _gradientInterval = null;
+      return;
+    }
+    updateDailyGradient();
+  }, 1000);
+}
+
 // A synthetic "completed-looking" session for the currently running timer, so
 // the live elapsed time flows into the cumulative + daily charts. Uses the same
 // wall-clock-tagged-UTC convention as stored sessions. Returns null when idle.
 function liveChartSession() {
   if (!_activeSessionId || !_timerStart) return null;
-  const elapsedMins = (Date.now() - _timerStart.getTime()) / 60000;
+  const elapsedMins = liveElapsedMs() / 60000;
   if (elapsedMins <= 0) return null;
   const startedISO =
     new Date(_timerStart.getTime() - _timerStart.getTimezoneOffset() * 60000)
@@ -1265,13 +1612,16 @@ async function startTimer() {
   }
 }
 
-async function stopTimer() {
+// auto = true when this is the automatic save triggered by hitting the 5-minute pause cap
+async function stopTimer(auto) {
   if (!_activeSessionId) return;
   clearInterval(_timerInterval);
   _timerInterval = null;
   stopLiveChartRefresh();
+  // fold in whatever pause is still in progress so the paused time is fully excluded below
+  if (_pauseStart) { _totalPausedMs += Date.now() - _pauseStart.getTime(); _pauseStart = null; }
   try {
-    const res = await api("/api/sessions/stop", "POST", { session_id: _activeSessionId, ended_at: localWallClockISO() });
+    const res = await api("/api/sessions/stop", "POST", { session_id: _activeSessionId, ended_at: localWallClockISO(_totalPausedMs) });
     const mins = res.duration_mins;
     const h = Math.floor(mins / 60);
     const m = Math.floor(mins % 60);
@@ -1281,8 +1631,8 @@ async function stopTimer() {
     _timerStart = null;
     setTimerRunning(false);
     await Promise.all([loadTimerStats(), loadSessionHistory(), loadStudyCharts()]);
-    const msg = h > 0 ? `${h}h ${m}min saved!` : `${Math.round(mins)}min saved!`;
-    showToast(msg);
+    const savedPart = h > 0 ? `${h}h ${m}min saved!` : `${Math.round(mins)}min saved!`;
+    showToast(auto ? `Pause limit reached — ${savedPart}` : savedPart);
   } catch (e) {
     alert(`Error: ${e.message}`);
   }
@@ -1337,6 +1687,15 @@ async function loadTimerStats() {
   const el = document.getElementById("timer-stats");
   try {
     const stats = await api("/api/sessions/stats");
+    // Fold the currently running (not-yet-saved) session's elapsed time into its
+    // subject's card, so these totals keep growing live instead of jumping only
+    // when the session is stopped. duration_mins already excludes any pause.
+    const live = liveChartSession();
+    if (live) {
+      const hit = stats.find(s => s.subject === live.subject);
+      if (hit) hit.total_mins = +(hit.total_mins + live.duration_mins).toFixed(1);
+      else stats.push({ subject: live.subject, total_mins: +live.duration_mins.toFixed(1), session_count: 0 });
+    }
     if (!stats.length) {
       el.innerHTML = `<p class="text-gray-500 text-sm">No sessions yet.</p>`;
       return;
@@ -1512,8 +1871,28 @@ function _niceTicks(min, max, n) {
   return { ticks, lo, hi, step };
 }
 
+// Same shape as _niceTicks but with a caller-chosen fixed step instead of an
+// auto-picked "nice" one (e.g. forcing 1-hour gridlines).
+function _fixedTicks(min, max, step) {
+  if (max <= min) max = min + step;
+  const lo = Math.floor(min / step) * step;
+  const hi = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step * 0.5; v += step) ticks.push(+v.toFixed(6));
+  return { ticks, lo, hi, step };
+}
+
 function _fmtNum(v) {
   return Math.abs(v) >= 100 ? Math.round(v).toString() : (+v.toFixed(1)).toString();
+}
+
+// Decimal hours -> "H:MM:SS"
+function _fmtHMS(hours) {
+  const totalSec = Math.round(hours * 3600);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 // Shared live mouse-crosshair overlay. Returns data-attrs to stamp on the <svg>
@@ -1949,7 +2328,7 @@ function barLineChartSVG(opts) {
   series.forEach(s => s.points.forEach(p => { xs.push(p.x); ys.push(p.y); }));
   if (!xs.length) return `<p class="text-gray-500 text-sm">No data yet.</p>`;
   const xMin = Math.min(...xs), xMax = Math.max(...xs);
-  const yT = _niceTicks(0, Math.max(...ys), 6);
+  const yT = opts.yStep ? _fixedTicks(0, Math.max(...ys), opts.yStep) : _niceTicks(0, Math.max(...ys), 6);
   const sx = x => m.l + (xMax === xMin ? pw / 2 : (x - xMin) / (xMax - xMin) * pw);
   const sy = y => m.t + ph - (y / yT.hi) * ph;
   const chair = _crosshairDefs({ ml: m.l, mt: m.t, pw, ph, xmin: xMin, xmax: xMax, yhi: yT.hi, xtype: opts.xtype || (opts.xfmt ? "time" : "linear"), yunit: opts.yunit || "h" });
@@ -2038,11 +2417,36 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
     const sessions = (await api("/api/sessions?limit=100000"))
       .filter(s => s.ended_at && s.duration_mins > 0 && s.started_at)
       .sort((a, b) => new Date(a.started_at) - new Date(b.started_at));
+    _allSessions = sessions;
+    _setupDateRangeSlider(sessions);
+    renderStudyCharts({ liveOnly });
+  } catch (e) {
+    cumHost.innerHTML = `<p class="text-gray-500 text-sm">Could not load charts.</p>`;
+  }
+}
+
+// Renders every Timer-tab chart from _allSessions, narrowed to the date range
+// currently selected on the slider. Called on fresh data (loadStudyCharts) and
+// again, with no re-fetch, whenever the slider moves.
+function renderStudyCharts({ liveOnly = false } = {}) {
+  const cumHost = document.getElementById("cumulative-chart");
+  const avgHost = document.getElementById("avgtime-chart");
+  if (!cumHost || !avgHost) return;
+  try {
+    const DAY = 86400000;
+    const inRange = s => {
+      if (!_dateBounds || !_dateSel) return true;
+      const k = _dayKeyOf(new Date(s.started_at).getTime());
+      const lo = _dateBounds.minDay + _dateSel.minIdx * DAY;
+      const hi = _dateBounds.minDay + _dateSel.maxIdx * DAY;
+      return k >= lo && k <= hi;
+    };
+    const sessions = _allSessions.filter(inRange);
     _chartSessions = sessions;
     // Fold the running timer in as a synthetic session so the cumulative + daily
     // totals grow live; completed-only `sessions` still drives the avg-by-hour chart.
     const live = liveChartSession();
-    const chartSessions = live
+    const chartSessions = live && inRange(live)
       ? [...sessions, live].sort((a, b) => new Date(a.started_at) - new Date(b.started_at))
       : sessions;
     const detail = document.getElementById("avgtime-detail");
@@ -2078,7 +2482,7 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
         points: bySubject[subj].points,
       };
     });
-    series.push({ name: "Total", color: sel ? "#cfcfcf" : "#111111", lw: sel ? 1.4 : 2.4, dash: "6 3", points: totalPts });
+    series.push({ name: "Total", color: "#9ca3af", lw: 1, points: totalPts });
     const xfmt = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
     cumHost.innerHTML = lineChartSVG({ series, yLabel: "Cumulative hours", xLabel: "Date", xfmt });
 
@@ -2154,6 +2558,7 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
         ma30.push({ x: d.x, y: trailingAvg(i, 30) });
         cumAvg.push({ x: d.x, y: cum / (i + 1) });
       });
+      updateDailyGradient();
       const xfmtDay = ms => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
       dailyHost.innerHTML = barLineChartSVG({
         bars: days.map(d => ({ x: d.x, value: d.total })),
@@ -2164,9 +2569,9 @@ async function loadStudyCharts({ liveOnly = false } = {}) {
         series: [
           { name: "7-day avg", color: "#0000ee", lw: 1.8, points: ma7 },
           { name: "30-day avg", color: "#8e8a25", lw: 1.8, points: ma30 },
-          { name: "Cumulative avg", color: "#000000", lw: 2, dash: "6 3", points: cumAvg },
+          { name: "Cumulative avg", color: "#9ca3af", lw: 1, points: cumAvg },
         ],
-        yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay,
+        yLabel: "Hours", xLabel: "Date", xfmt: xfmtDay, yStep: 1,
       });
       // Streak: consecutive days the 7-day moving average sits above the 30-day.
       // Blue dot = live streak; green dot = that streak is a new record.
@@ -2411,3 +2816,474 @@ function showToast(msg) {
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 3000);
 }
+
+// ── Error Log ─────────────────────────────────────────────────────
+let _errlogEntries = [];      // raw rows for the current subject, newest first
+let _errlogSelectedText = null; // canonical error_text currently focused for the chart/detail
+let _errlogSuggestions = [];  // current fuzzy-match candidates while typing
+let _errlogActiveIdx = -1;    // index into _errlogSuggestions highlighted by arrow keys
+let _errlogSubject = null;    // currently selected subject name
+let _errlogTopicFilter = null; // subtopic currently filtering the list, or null for all
+
+function renderErrorLogSubjectTabs() {
+  const host = document.getElementById("errlog-subject-tabs");
+  if (!host) return;
+  if (!subjects.length) { host.innerHTML = `<span class="text-xs text-gray-500">No subjects — add some in the Dashboard.</span>`; return; }
+  if (!_errlogSubject || !subjects.some(s => s.name === _errlogSubject)) _errlogSubject = subjects[0].name;
+  host.innerHTML = subjects.map(s => {
+    const active = s.name === _errlogSubject;
+    return `<button class="errlog-subject-tab ${active ? "btn-primary" : "btn-secondary"} text-xs" data-subject="${_esc(s.name)}">${_esc(s.name)}</button>`;
+  }).join("");
+}
+
+function selectErrorSubject(name) {
+  if (name === _errlogSubject) return;
+  _errlogSubject = name;
+  _errlogSelectedText = null;
+  _errlogTopicFilter = null;
+  loadErrorLog();
+}
+
+// Topics available to filter by, for the current subject's entries — unique
+// subtopics sorted by how often they show up so common ones sit up front.
+function renderErrorTopicFilter() {
+  const host = document.getElementById("errlog-topic-filter");
+  if (!host) return;
+  const topics = _errlogSubtopics().sort((a, b) => b.count - a.count);
+  if (!topics.length) { host.innerHTML = ""; return; }
+  if (_errlogTopicFilter && !topics.some(t => t.text === _errlogTopicFilter)) _errlogTopicFilter = null;
+  const allActive = !_errlogTopicFilter;
+  host.innerHTML = `<button class="errlog-topic-chip ${allActive ? "btn-primary" : "btn-secondary"} text-xs" data-topic="">All topics</button>`
+    + topics.map(t => {
+        const active = t.text === _errlogTopicFilter;
+        return `<button class="errlog-topic-chip ${active ? "btn-primary" : "btn-secondary"} text-xs" data-topic="${_esc(t.text)}">${_esc(t.text)} (${t.count})</button>`;
+      }).join("");
+}
+
+function selectErrorTopicFilter(topic) {
+  _errlogTopicFilter = topic || null;
+  _errlogSelectedText = null;
+  renderErrorTopicFilter();
+  renderErrorLogIdle();
+}
+
+// Rows for the current subject, narrowed to the active topic filter (if any).
+function _errlogFilteredEntries() {
+  if (!_errlogTopicFilter) return _errlogEntries;
+  return _errlogEntries.filter(e =>
+    (e.subtopic || "").split(",").map(t => t.trim()).includes(_errlogTopicFilter));
+}
+
+// Event delegation (safety net, matches the tracker-tab pattern above)
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".errlog-subject-tab");
+  if (btn && btn.dataset.subject) selectErrorSubject(btn.dataset.subject);
+  const chip = e.target.closest(".errlog-topic-chip");
+  if (chip) selectErrorTopicFilter(chip.dataset.topic);
+});
+
+async function loadErrorLog() {
+  renderErrorLogSubjectTabs();
+  _errlogEntries = _errlogSubject ? await api(`/api/errors?subject=${encodeURIComponent(_errlogSubject)}`) : [];
+  renderErrorTopicFilter();
+  renderErrorLogIdle();
+  clearErrorSuggestions();
+  clearSubtopicSuggestions();
+}
+
+// Character-bigram Dice coefficient — cheap fuzzy match that ranks partial,
+// in-progress typing ("dropped a minu") close to its finished form well.
+function _bigrams(s) {
+  const t = s.toLowerCase().replace(/\s+/g, " ").trim();
+  const out = [];
+  for (let i = 0; i < t.length - 1; i++) out.push(t.slice(i, i + 2));
+  return out;
+}
+function _diceSimilarity(a, b) {
+  const ba = _bigrams(a), bb = _bigrams(b);
+  if (!ba.length || !bb.length) return 0;
+  const counts = new Map();
+  ba.forEach(g => counts.set(g, (counts.get(g) || 0) + 1));
+  let hits = 0;
+  bb.forEach(g => {
+    const c = counts.get(g) || 0;
+    if (c > 0) { hits++; counts.set(g, c - 1); }
+  });
+  return (2 * hits) / (ba.length + bb.length);
+}
+function _errlogScore(query, candidate) {
+  const q = query.toLowerCase().trim();
+  const c = candidate.toLowerCase();
+  if (!q) return 0;
+  if (c.startsWith(q)) return 1 + (q.length / c.length); // prefix match ranks highest
+  if (c.includes(q)) return 0.9 + (q.length / c.length) * 0.1;
+  return _diceSimilarity(q, c);
+}
+
+// Group raw rows by exact error_text -> {text, count, lastAt, occurrences}
+function _errlogGroups(entries) {
+  const map = new Map();
+  entries.forEach(e => {
+    if (!map.has(e.error_text)) map.set(e.error_text, { text: e.error_text, count: 0, lastAt: e.created_at, occurrences: [] });
+    const g = map.get(e.error_text);
+    g.count++;
+    g.occurrences.push(e);
+    if (e.created_at > g.lastAt) g.lastAt = e.created_at;
+  });
+  return [...map.values()];
+}
+
+let _errlogCurrentGroups = []; // groups backing the currently-rendered list, indexed for click handlers
+
+function renderErrorLogIdle() {
+  document.getElementById("errlog-list-title").textContent = _errlogTopicFilter ? `Mistakes · ${_errlogTopicFilter}` : "All Mistakes";
+  const groups = _errlogGroups(_errlogFilteredEntries()).sort((a, b) => b.count - a.count || (b.lastAt < a.lastAt ? -1 : 1));
+  _errlogCurrentGroups = groups;
+  const listEl = document.getElementById("errlog-list");
+  if (!groups.length) {
+    listEl.innerHTML = `<p class="text-sm" style="color:var(--ink-faint)">No mistakes logged for ${_errlogTopicFilter ? "this topic" : "this subject"} yet.</p>`;
+  } else {
+    if (!_errlogSelectedText || !groups.some(g => g.text === _errlogSelectedText)) _errlogSelectedText = groups[0].text;
+    listEl.innerHTML = groups.map((g, i) => {
+      const active = g.text === _errlogSelectedText;
+      const last = new Date(g.lastAt).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+      const subs = g.occurrences.filter(o => o.subtopic).slice(0, 1).map(o => _esc(o.subtopic));
+      return `<div class="errlog-row${active ? " active" : ""}" onclick="selectErrorGroup(${i})">
+        <div class="errlog-row-top">
+          <span class="errlog-row-text">${_esc(g.text)}</span>
+          <span class="errlog-row-count">${g.count}×</span>
+        </div>
+        <div class="errlog-row-meta">Last: ${last}${subs.length ? ` · ${subs[0]}` : ""}</div>
+      </div>`;
+    }).join("");
+  }
+  renderErrorLogChart();
+  renderErrorOccurrences();
+}
+
+function selectErrorGroup(idx) {
+  const g = _errlogCurrentGroups[idx];
+  if (!g) return;
+  _errlogSelectedText = g.text;
+  renderErrorLogIdle();
+}
+
+// ── Occurrences (individual rows) + edit/delete ──────────────────────
+function renderErrorOccurrences() {
+  const host = document.getElementById("errlog-occurrences");
+  const titleEl = document.getElementById("errlog-occurrences-title");
+  if (!host) return;
+  const scoped = _errlogFilteredEntries();
+  const rows = (_errlogSelectedText ? scoped.filter(e => e.error_text === _errlogSelectedText) : scoped)
+    .slice()
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  titleEl.textContent = _errlogSelectedText
+    ? `Occurrences · ${_errlogSelectedText.length > 50 ? _errlogSelectedText.slice(0, 50) + "…" : _errlogSelectedText}`
+    : "Occurrences";
+  if (!rows.length) { host.innerHTML = `<p class="text-sm" style="color:var(--ink-faint)">Nothing logged yet.</p>`; return; }
+  host.innerHTML = rows.map(e => {
+    const dt = new Date(e.created_at);
+    const date = dt.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+    const time = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    return `<div class="flex items-center gap-3 p-2" style="border:1px solid var(--line)">
+      <span class="text-xs font-mono shrink-0" style="color:var(--ink-faint)">${date} ${time}</span>
+      <span class="text-sm flex-1 min-w-0 truncate">${_esc(e.error_text)}</span>
+      ${e.subtopic ? `<span class="text-xs shrink-0" style="color:var(--ink-faint)">${_esc(e.subtopic)}</span>` : ""}
+      <button onclick="openEditError(${e.id})" class="text-gray-600 hover:text-indigo-400 transition text-base shrink-0" title="Edit">✎</button>
+      <button onclick="quickDeleteError(${e.id})" class="text-gray-600 hover:text-red-500 transition text-base shrink-0" title="Delete">✕</button>
+    </div>`;
+  }).join("");
+}
+
+async function quickDeleteError(id) {
+  if (!confirm("Delete this logged mistake?")) return;
+  await api(`/api/errors/${id}`, "DELETE");
+  await loadErrorLog();
+}
+
+function openEditError(id) {
+  const e = _errlogEntries.find(x => x.id === id);
+  if (!e) return;
+  document.getElementById("edit-error-id").value = id;
+  document.getElementById("edit-error-text").value = e.error_text;
+  document.getElementById("edit-error-subtopic").value = e.subtopic || "";
+  document.getElementById("edit-error-datetime").value = new Date(e.created_at).toISOString().slice(0, 16);
+  document.getElementById("edit-error-modal").classList.remove("hidden");
+}
+
+function closeEditErrorModal() {
+  document.getElementById("edit-error-modal").classList.add("hidden");
+}
+
+async function saveEditError() {
+  const id = document.getElementById("edit-error-id").value;
+  const error_text = document.getElementById("edit-error-text").value.trim();
+  const subtopic = document.getElementById("edit-error-subtopic").value.split(",").map(s => s.trim()).filter(Boolean).join(", ");
+  const dtVal = document.getElementById("edit-error-datetime").value;
+  if (!error_text || !dtVal) { alert("Fill in the mistake text and a valid date/time."); return; }
+  try {
+    await api(`/api/errors/${id}`, "PUT", { error_text, subtopic, created_at: dtVal + ":00+00:00" });
+    closeEditErrorModal();
+    _errlogSelectedText = error_text;
+    await loadErrorLog();
+    showToast("Mistake updated");
+  } catch (e) {
+    alert(`Error: ${e.message}`);
+  }
+}
+
+async function deleteEditError() {
+  const id = document.getElementById("edit-error-id").value;
+  if (!confirm("Delete this logged mistake?")) return;
+  await api(`/api/errors/${id}`, "DELETE");
+  closeEditErrorModal();
+  await loadErrorLog();
+}
+
+function renderErrorLogChart() {
+  document.getElementById("errlog-chart-title").textContent = _errlogSelectedText
+    ? `Frequency: ${_errlogSelectedText.length > 40 ? _errlogSelectedText.slice(0, 40) + "…" : _errlogSelectedText}`
+    : "Frequency Over Time";
+  const host = document.getElementById("errlog-chart");
+  const scoped = _errlogFilteredEntries();
+  const rows = _errlogSelectedText ? scoped.filter(e => e.error_text === _errlogSelectedText) : scoped;
+  if (!rows.length) { host.innerHTML = `<p class="text-sm" style="color:var(--ink-faint)">No data yet.</p>`; return; }
+  // Bucket by ISO week (Mon-start) so a handful of logged mistakes still reads as a trend.
+  const buckets = new Map();
+  rows.forEach(e => {
+    const d = new Date(e.created_at);
+    const day = (d.getUTCDay() + 6) % 7;
+    const monday = new Date(d); monday.setUTCDate(d.getUTCDate() - day); monday.setUTCHours(0, 0, 0, 0);
+    const key = monday.toISOString().slice(0, 10);
+    buckets.set(key, (buckets.get(key) || 0) + 1);
+  });
+  const keys = [...buckets.keys()].sort();
+  const bars = keys.map(k => ({
+    label: new Date(k).toLocaleDateString([], { month: "short", day: "numeric" }),
+    value: buckets.get(k),
+  }));
+  host.innerHTML = barChartSVG({ bars, color: "#d77a7a", yLabel: "Times", yunit: "" });
+}
+
+// ── Composer: live fuzzy suggestions + arrow-key nav ────────────────
+function clearErrorSuggestions() {
+  _errlogSuggestions = [];
+  _errlogActiveIdx = -1;
+  const box = document.getElementById("errlog-suggestions");
+  if (box) { box.classList.add("hidden"); box.innerHTML = ""; }
+}
+
+// Mistakes tagged with at least one subtopic that matches (by prefix) a
+// segment currently in the topic field — so "projectile motion" won't pull
+// up mistakes only ever logged under "calculus".
+function _errlogEntriesForCurrentTopic() {
+  const { done, query } = _subtopicSegments();
+  const wanted = [...done, query].map(t => t.toLowerCase()).filter(Boolean);
+  if (!wanted.length) return _errlogEntries;
+  return _errlogEntries.filter(e => {
+    const tags = (e.subtopic || "").split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
+    if (!tags.length) return false;
+    return wanted.some(w => tags.some(t => t.startsWith(w) || w.startsWith(t)));
+  });
+}
+
+function onErrorTextInput() {
+  const val = document.getElementById("errlog-text").value.trim();
+  if (!val) { clearErrorSuggestions(); return; }
+  const groups = _errlogGroups(_errlogEntriesForCurrentTopic());
+  _errlogSuggestions = groups
+    .map(g => ({ ...g, score: _errlogScore(val, g.text) }))
+    .filter(g => g.score > 0.15)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+  _errlogActiveIdx = -1;
+  renderErrorSuggestions();
+}
+
+function renderErrorSuggestions() {
+  const box = document.getElementById("errlog-suggestions");
+  if (!_errlogSuggestions.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+  box.classList.remove("hidden");
+  box.innerHTML = _errlogSuggestions.map((g, i) => `
+    <div class="errlog-suggestion${i === _errlogActiveIdx ? " active" : ""}" onmousedown="event.preventDefault();chooseErrorSuggestion(${i})">
+      <span>${_esc(g.text)}</span>
+      <span class="errlog-suggestion-count">${g.count}× · last ${new Date(g.lastAt).toLocaleDateString([], { month: "short", day: "numeric" })}</span>
+    </div>`).join("");
+}
+
+function chooseErrorSuggestion(i) {
+  _errlogActiveIdx = i;
+  submitErrorLog();
+}
+
+function onErrorTextKeydown(e) {
+  if (!_errlogSuggestions.length) {
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submitErrorLog(); }
+    return;
+  }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    _errlogActiveIdx = Math.min(_errlogActiveIdx + 1, _errlogSuggestions.length - 1);
+    renderErrorSuggestions();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    _errlogActiveIdx = Math.max(_errlogActiveIdx - 1, -1);
+    renderErrorSuggestions();
+  } else if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submitErrorLog();
+  } else if (e.key === "Escape") {
+    clearErrorSuggestions();
+  }
+}
+
+// Unique previously-used subtopics for the current subject -> {text, count, lastAt}
+// Entries may themselves store several comma-separated subtopics, so split those out.
+function _errlogSubtopics() {
+  const map = new Map();
+  _errlogEntries.forEach(e => {
+    (e.subtopic || "").split(",").map(t => t.trim()).filter(Boolean).forEach(t => {
+      if (!map.has(t)) map.set(t, { text: t, count: 0, lastAt: e.created_at });
+      const s = map.get(t);
+      s.count++;
+      if (e.created_at > s.lastAt) s.lastAt = e.created_at;
+    });
+  });
+  return [...map.values()];
+}
+
+// Split the composer's subtopic field into finished segments + the one still being typed
+// (i.e. after the last comma), so suggestions match only what's currently in progress.
+function _subtopicSegments() {
+  const raw = document.getElementById("errlog-subtopic").value;
+  const parts = raw.split(",").map(s => s.trim());
+  const query = parts[parts.length - 1];
+  const done = parts.slice(0, -1).filter(Boolean);
+  return { done, query };
+}
+
+let _errlogSubtopicSuggestions = [];
+let _errlogSubtopicActiveIdx = -1;
+
+function clearSubtopicSuggestions() {
+  _errlogSubtopicSuggestions = [];
+  _errlogSubtopicActiveIdx = -1;
+  const box = document.getElementById("errlog-subtopic-suggestions");
+  if (box) { box.classList.add("hidden"); box.innerHTML = ""; }
+}
+
+// Grey inline hint shown after whatever the user has typed, nudging them to
+// Tab into the mistake box instead of hunting for it with the mouse.
+function updateSubtopicGhostHint() {
+  const el = document.getElementById("errlog-subtopic");
+  const hint = document.getElementById("errlog-subtopic-hint");
+  if (!el || !hint) return;
+  if (document.activeElement !== el || !el.value) {
+    hint.classList.add("hidden");
+    hint.innerHTML = "";
+    return;
+  }
+  hint.classList.remove("hidden");
+  hint.innerHTML = `<span class="ghost-typed">${_esc(el.value)}</span><span class="ghost-suffix">  Press Tab to jump to the mistake box</span>`;
+}
+
+function onSubtopicInput() {
+  updateSubtopicGhostHint();
+  if (document.getElementById("errlog-text").value.trim()) onErrorTextInput();
+  const { done, query } = _subtopicSegments();
+  if (!query) { clearSubtopicSuggestions(); return; }
+  const doneLower = done.map(d => d.toLowerCase());
+  _errlogSubtopicSuggestions = _errlogSubtopics()
+    .filter(s => !doneLower.includes(s.text.toLowerCase()))
+    .map(s => ({ ...s, score: _errlogScore(query, s.text) }))
+    .filter(s => s.score > 0.15)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+  _errlogSubtopicActiveIdx = -1;
+  renderSubtopicSuggestions();
+}
+
+function renderSubtopicSuggestions() {
+  const box = document.getElementById("errlog-subtopic-suggestions");
+  if (!_errlogSubtopicSuggestions.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+  box.classList.remove("hidden");
+  box.innerHTML = _errlogSubtopicSuggestions.map((s, i) => `
+    <div class="errlog-suggestion${i === _errlogSubtopicActiveIdx ? " active" : ""}" onmousedown="event.preventDefault();chooseSubtopicSuggestion(${i})">
+      <span>${_esc(s.text)}</span>
+      <span class="errlog-suggestion-count">${s.count}×</span>
+    </div>`).join("");
+}
+
+// Fills in the segment currently being typed with the chosen subtopic, then
+// leaves a trailing ", " so the user can keep typing another one right away.
+function chooseSubtopicSuggestion(i) {
+  const s = _errlogSubtopicSuggestions[i];
+  if (!s) return;
+  const { done } = _subtopicSegments();
+  const el = document.getElementById("errlog-subtopic");
+  el.value = [...done, s.text].join(", ") + ", ";
+  el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+  clearSubtopicSuggestions();
+  updateSubtopicGhostHint();
+}
+
+function onSubtopicKeydown(e) {
+  if (!_errlogSubtopicSuggestions.length) return;
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    _errlogSubtopicActiveIdx = Math.min(_errlogSubtopicActiveIdx + 1, _errlogSubtopicSuggestions.length - 1);
+    renderSubtopicSuggestions();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    _errlogSubtopicActiveIdx = Math.max(_errlogSubtopicActiveIdx - 1, -1);
+    renderSubtopicSuggestions();
+  } else if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (_errlogSubtopicActiveIdx >= 0) chooseSubtopicSuggestion(_errlogSubtopicActiveIdx);
+    else { clearSubtopicSuggestions(); document.getElementById("errlog-text").focus(); }
+  } else if (e.key === "," ) {
+    // Comma finalizes the current segment — close the dropdown, let the browser insert it.
+    clearSubtopicSuggestions();
+  } else if (e.key === "Escape") {
+    clearSubtopicSuggestions();
+  }
+}
+
+async function submitErrorLog() {
+  if (!_errlogSubject) { alert("Pick a subject first."); return; }
+  const textEl = document.getElementById("errlog-text");
+  const subtopicEl = document.getElementById("errlog-subtopic");
+  let errorText = textEl.value.trim();
+  // Enter with a suggestion arrowed-to logs a new occurrence of that same
+  // mistake (keeps phrasing consistent so frequency counts actually add up).
+  if (_errlogActiveIdx >= 0 && _errlogSuggestions[_errlogActiveIdx]) {
+    errorText = _errlogSuggestions[_errlogActiveIdx].text;
+  }
+  if (!errorText) return;
+  const subtopic = subtopicEl.value.split(",").map(s => s.trim()).filter(Boolean).join(", ");
+  await api("/api/errors", "POST", { subject: _errlogSubject, error_text: errorText, subtopic });
+  textEl.value = "";
+  subtopicEl.value = "";
+  clearErrorSuggestions();
+  clearSubtopicSuggestions();
+  updateSubtopicGhostHint();
+  _errlogSelectedText = errorText;
+  await loadErrorLog();
+  textEl.focus();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const textEl = document.getElementById("errlog-text");
+  if (textEl) {
+    textEl.addEventListener("input", onErrorTextInput);
+    textEl.addEventListener("keydown", onErrorTextKeydown);
+  }
+  const subtopicEl = document.getElementById("errlog-subtopic");
+  if (subtopicEl) {
+    subtopicEl.addEventListener("input", onSubtopicInput);
+    subtopicEl.addEventListener("keydown", onSubtopicKeydown);
+    subtopicEl.addEventListener("focus", updateSubtopicGhostHint);
+    subtopicEl.addEventListener("blur", updateSubtopicGhostHint);
+  }
+});

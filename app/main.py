@@ -24,7 +24,6 @@ app = FastAPI(title="Study Workflow")
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 _cfg = yaml.safe_load(Path("config.yaml").read_text())
-SUBJECTS = {s["name"]: s for s in _cfg["subjects"]}
 LATEX_FOLDER = _cfg["notes"]["latex_folder"]
 PUSH_LATEX = _cfg["notes"].get("push_latex_to_notes", True)
 
@@ -32,9 +31,44 @@ _sync_status = {"running": False, "progress": "", "last_run": None, "errors": []
 _ai_status = {"running": False, "progress": "", "done": 0, "total": 0, "errors": [], "current_output": ""}
 
 
+async def _live_csv_writer():
+    """Every minute, write the currently-running session's elapsed time to the CSV
+    so the spreadsheet itself shows live progress -- independent of whether the
+    browser tab is open, focused, or even on the Timer view. append_to_csv upserts
+    by (date, start-minute, subject), so this updates the same row in place rather
+    than piling up a duplicate per tick.
+
+    Server and browser are the same machine here (bound to 127.0.0.1), so
+    datetime.now() matches the wall-clock convention started_at is stored in
+    (see start_session) -- unlike real UTC, which would be off by the local
+    timezone offset. Pausing isn't known to the backend (it's client-only), so a
+    session that's paused mid-run will read a few minutes ahead here until it's
+    stopped, at which point stop_session's pause-aware duration corrects it.
+    """
+    while True:
+        await asyncio.sleep(60)
+        try:
+            async with aiosqlite.connect(get_db_path()) as db:
+                db.row_factory = aiosqlite.Row
+                rows = await db.execute_fetchall(
+                    "SELECT subject, started_at FROM study_sessions WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1"
+                )
+            if not rows:
+                continue
+            subject, started_at = rows[0]["subject"], rows[0]["started_at"]
+            started = datetime.fromisoformat(started_at)
+            now_wall = datetime.now().replace(tzinfo=timezone.utc)
+            elapsed_mins = (now_wall - started).total_seconds() / 60
+            if elapsed_mins > 0:
+                append_to_csv(subject, started_at, elapsed_mins)
+        except Exception:
+            pass
+
+
 @app.on_event("startup")
 async def startup():
     await init_db()
+    asyncio.create_task(_live_csv_writer())
 
 
 @app.get("/")
@@ -46,7 +80,8 @@ async def index():
 
 @app.get("/api/config")
 async def get_config():
-    return {"subjects": list(SUBJECTS.values()), "latex_folder": LATEX_FOLDER}
+    from .subjects import get_subject_map
+    return {"subjects": get_subject_map(), "latex_folder": LATEX_FOLDER}
 
 
 @app.get("/api/ollama/status")
@@ -67,10 +102,12 @@ async def _do_sync():
     _sync_status["folders"] = {}
     added = updated = 0
 
+    from .subjects import notes_subjects
+
     async with aiosqlite.connect(get_db_path()) as db:
         db.row_factory = aiosqlite.Row
 
-        for subject_name, subject_cfg in SUBJECTS.items():
+        for subject_name, subject_cfg in notes_subjects().items():
             folder = subject_cfg["folder"]
             _sync_status["progress"] = f"Reading {folder}..."
             folder_added = folder_updated = 0
@@ -199,10 +236,11 @@ async def _do_classify_all():
 
 @app.get("/api/subjects")
 async def list_subjects():
+    from .subjects import get_subject_map
     stats = await get_subject_stats()
     stats_map = {s["subject"]: s for s in stats}
     result = []
-    for name, cfg in SUBJECTS.items():
+    for name, cfg in {it["name"]: it for it in get_subject_map()}.items():
         async with aiosqlite.connect(get_db_path()) as db:
             rows = await db.execute_fetchall(
                 "SELECT COUNT(*) as cnt FROM notes WHERE subject = ?", (name,)
@@ -440,7 +478,8 @@ async def put_tracker(subject: str, payload: dict):
 
 @app.get("/api/subjects-config")
 async def get_subjects_config():
-    from .subjects import get_subject_map
+    from .subjects import get_subject_map, sync_from_csv
+    sync_from_csv()
     return {"subjects": get_subject_map()}
 
 
@@ -448,19 +487,29 @@ async def get_subjects_config():
 async def put_subjects_config(payload: dict):
     from .subjects import get_subject_map, save_subject_map
     items = payload.get("subjects", [])
+    # the Subjects editor UI doesn't expose a folder field, so preserve
+    # whatever folder each column already had (matched by col) instead of
+    # letting a plain Save wipe out the Notes-sync association.
+    old_by_col = {it["col"]: it for it in get_subject_map() if it.get("col")}
     # normalise
     cleaned = []
     for it in items:
         name = (it.get("name") or "").strip()
         if not name:
             continue
+        col = (it.get("col") or "").strip()
+        folder = it.get("folder")
+        if folder is None:
+            folder = old_by_col.get(col, {}).get("folder", "")
         cleaned.append({
-            "col": (it.get("col") or "").strip(),
+            "col": col,
             "name": name,
             "color": (it.get("color") or "#8c9ae0").strip(),
+            "folder": folder,
         })
 
     # detect renames by matching CSV column, and migrate existing data
+    from .subjects import _migrate_renames
     old = {it["col"]: it["name"] for it in get_subject_map() if it.get("col")}
     renames = []
     for it in cleaned:
@@ -468,30 +517,7 @@ async def put_subjects_config(payload: dict):
         if col and col in old and old[col] != it["name"]:
             renames.append((old[col], it["name"]))
 
-    if renames:
-        async with aiosqlite.connect(get_db_path()) as db:
-            for old_name, new_name in renames:
-                await db.execute(
-                    "UPDATE study_sessions SET subject = ? WHERE subject = ?",
-                    (new_name, old_name),
-                )
-            await db.commit()
-        # migrate marks_data keys too
-        async with aiosqlite.connect(get_db_path()) as db:
-            db.row_factory = aiosqlite.Row
-            row = await db.execute_fetchall("SELECT data_json FROM marks_data WHERE key = 'all'")
-            if row:
-                data = _json.loads(row[0]["data_json"])
-                for old_name, new_name in renames:
-                    if old_name in data and new_name not in data:
-                        data[new_name] = data.pop(old_name)
-                await db.execute(
-                    "INSERT INTO marks_data (key, data_json, updated_at) VALUES ('all', ?, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT(key) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP",
-                    (_json.dumps(data),),
-                )
-                await db.commit()
-
+    _migrate_renames(renames)
     save_subject_map(cleaned)
     return {"ok": True, "renamed": len(renames)}
 
@@ -789,3 +815,60 @@ async def import_csv_endpoint(replace: bool = False):
 @app.post("/api/sessions/dedupe-csv")
 async def dedupe_csv_endpoint():
     return dedupe_csv()
+
+
+# ── Error Log ────────────────────────────────────────────────────
+
+class ErrorLogEntry(BaseModel):
+    subject: str
+    error_text: str
+    subtopic: str = ""
+
+class ErrorLogUpdate(BaseModel):
+    error_text: str
+    subtopic: str = ""
+    created_at: str
+
+
+@app.get("/api/errors")
+async def list_errors(subject: str | None = None):
+    async with aiosqlite.connect(get_db_path()) as db:
+        db.row_factory = aiosqlite.Row
+        if subject:
+            rows = await db.execute_fetchall(
+                "SELECT * FROM error_logs WHERE subject = ? ORDER BY created_at DESC", (subject,)
+            )
+        else:
+            rows = await db.execute_fetchall("SELECT * FROM error_logs ORDER BY created_at DESC")
+        return [dict(r) for r in rows]
+
+
+@app.post("/api/errors")
+async def log_error(e: ErrorLogEntry):
+    now = datetime.now(timezone.utc).isoformat()
+    async with aiosqlite.connect(get_db_path()) as db:
+        cur = await db.execute(
+            "INSERT INTO error_logs (subject, error_text, subtopic, created_at) VALUES (?,?,?,?)",
+            (e.subject, e.error_text.strip(), e.subtopic.strip(), now)
+        )
+        await db.commit()
+        return {"id": cur.lastrowid, "created_at": now}
+
+
+@app.put("/api/errors/{error_id}")
+async def update_error(error_id: int, e: ErrorLogUpdate):
+    async with aiosqlite.connect(get_db_path()) as db:
+        await db.execute(
+            "UPDATE error_logs SET error_text=?, subtopic=?, created_at=? WHERE id=?",
+            (e.error_text.strip(), e.subtopic.strip(), e.created_at, error_id)
+        )
+        await db.commit()
+    return {"ok": True}
+
+
+@app.delete("/api/errors/{error_id}")
+async def delete_error(error_id: int):
+    async with aiosqlite.connect(get_db_path()) as db:
+        await db.execute("DELETE FROM error_logs WHERE id = ?", (error_id,))
+        await db.commit()
+    return {"ok": True}

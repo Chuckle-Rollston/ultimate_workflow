@@ -57,6 +57,9 @@ async def import_csv(replace: bool = False) -> dict:
     if not CSV_PATH.exists():
         return {"error": f"CSV not found at {CSV_PATH}"}
 
+    from .subjects import sync_from_csv
+    sync_from_csv()
+
     async with aiosqlite.connect(get_db_path()) as db:
         if replace:
             # wipe all existing study sessions so the DB reflects only this CSV
@@ -131,6 +134,10 @@ def dedupe_csv() -> dict:
     one with the most logged study time. Returns how many were removed."""
     if not CSV_PATH.exists():
         return {"removed": 0}
+
+    from .subjects import sync_from_csv
+    sync_from_csv()
+
     with open(CSV_PATH, newline="") as f:
         rows = list(csv.reader(f))
     if len(rows) <= 1 or rows[0][:2] != ["date", "start_time"]:
@@ -194,10 +201,29 @@ def append_to_csv(subject: str, started_at: str, duration_mins: float) -> None:
     if col not in data_cols:
         data_cols.append(col)
 
-    new_row = {"date": date_str, "start_time": time_str}
-    for c in data_cols:
-        new_row[c] = hours if c == col else 0.0
-    rows.append(new_row)
+    # Same (date, start-minute, subject) as a row already in the file -- this is
+    # that same session's duration growing (the once-a-minute live-progress
+    # writer, then the final write at Stop) -- update it in place rather than
+    # appending a duplicate that would otherwise need a dedupe pass to resolve.
+    target = None
+    for r in rows:
+        if r.get("date") != date_str or r.get("start_time") != time_str:
+            continue
+        try:
+            existing = float(r.get(col) or 0)
+        except (ValueError, TypeError):
+            existing = 0.0
+        if existing > 0:
+            target = r
+            break
+
+    if target is not None:
+        target[col] = hours
+    else:
+        new_row = {"date": date_str, "start_time": time_str}
+        for c in data_cols:
+            new_row[c] = hours if c == col else 0.0
+        rows.append(new_row)
 
     fieldnames = ["date", "start_time"] + data_cols
     CSV_PATH.parent.mkdir(parents=True, exist_ok=True)
